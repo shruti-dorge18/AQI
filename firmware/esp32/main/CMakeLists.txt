@@ -1,0 +1,8 @@
+idf_component_register(
+    SRCS
+        "main.c"
+        "sht20.c"
+        "pms5003.c"
+    INCLUDE_DIRS "."
+    REQUIRES esp_driver_i2c esp_driver_uart
+)
