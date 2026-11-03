@@ -39,3 +39,12 @@ temp/
 # Operating system
 .DS_Store
 Thumbs.db
+
+# Host test executables
+firmware/esp32/tests/host/aqi_tests
+firmware/esp32/tests/host/aqi_history_tests
+firmware/esp32/tests/host/aqi_storage_tests
+firmware/esp32/tests/host/aqi_data_tests
+
+# Local IDE configuration
+.vscode/
