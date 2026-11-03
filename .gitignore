@@ -48,3 +48,8 @@ firmware/esp32/tests/host/aqi_data_tests
 
 # Local IDE configuration
 .vscode/
+
+# ESP-IDF test application configuration
+firmware/esp32/tests/aqi_test_app/sdkconfig
+firmware/esp32/tests/aqi_test_app/sdkconfig.old
+firmware/esp32/tests/aqi_test_app/build/
