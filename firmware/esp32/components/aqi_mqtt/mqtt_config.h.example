@@ -1,0 +1,15 @@
+#ifndef MQTT_CONFIG_H
+#define MQTT_CONFIG_H
+
+/*
+ * Copy this file to mqtt_config.h and fill in the dedicated EMQX device
+ * password locally. Never commit mqtt_config.h or share its password.
+ */
+#define MQTT_BROKER_URI "mqtts://l9941ea4.ala.asia-southeast1.emqxsl.com:8883"
+#define MQTT_USERNAME   "aqi_device"
+#define MQTT_PASSWORD   "CHANGE_ME_TO_YOUR_EMQX_DEVICE_PASSWORD"
+#define MQTT_CLIENT_ID  "AQI_ESP32_SITE001"
+#define MQTT_SITE_ID    "SITE001"
+#define MQTT_DEVICE_ID  "ESP32_001"
+
+#endif

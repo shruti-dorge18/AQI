@@ -8,6 +8,7 @@ idf_component_register(
         connectivity
         aqi
         aqi_data
+        aqi_mqtt
         littlefs
         freertos
         esp_common

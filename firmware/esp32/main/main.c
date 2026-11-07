@@ -53,6 +53,7 @@ void app_main(void)
 #include "aqi_calculation.h"
 #include "aqi_data.h"
 #include "wifi_config.h"
+#include "aqi_mqtt.h"
 
 static const char *TAG = "AQI";
 
@@ -334,6 +335,16 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Wi-Fi initialization failed: %s",
                  esp_err_to_name(err));
+    }
+
+    /*
+     * Start MQTT after Wi-Fi initialization. ESP-MQTT handles reconnects;
+     * the upload worker waits for a broker connection before draining queue.
+     */
+    err = aqi_mqtt_start();
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "MQTT startup failed: %s", esp_err_to_name(err));
     }
 
     /* Initialize sensors independently. */
