@@ -13,7 +13,8 @@
 #include "freertos/semphr.h"
 
 #include "aqi_storage.h"
-#include "aqi_data.h"
+#include "aqi_history.h"
+#include "aqi_calculation.h"
 #include "mqtt_config.h"
 
 static const char *TAG = "AQI_MQTT";
@@ -45,16 +46,32 @@ static void make_iso8601_utc(uint32_t timestamp, char *out, size_t out_size)
  * in-memory AQI only when its timestamp exactly matches this queue record.
  * Older replay records therefore carry JSON null rather than a guessed AQI.
  */
-static bool get_matching_aqi(uint32_t timestamp, uint16_t *aqi)
+static bool get_historical_aqi(uint32_t timestamp, uint16_t *aqi)
 {
-    aqi_data_t latest = {0};
-
-    if (aqi == NULL || !aqi_data_get_latest(&latest) ||
-        !latest.aqi_available || latest.timestamp != timestamp) {
+    if (aqi == NULL) {
         return false;
     }
 
-    *aqi = latest.aqi;
+    aqi_history_average_t average = {0};
+
+    esp_err_t history_err = aqi_history_get_average(
+        timestamp, &average);
+
+    if (history_err != ESP_OK) {
+        ESP_LOGW(TAG, "Historical AQI data unavailable");
+        return false;
+    }
+
+    esp_err_t aqi_err = aqi_calculate(
+        (float)average.pm25_average,
+        (float)average.pm10_average,
+        aqi);
+
+    if (aqi_err != ESP_OK) {
+        ESP_LOGW(TAG, "Historical AQI calculation failed");
+        return false;
+    }
+
     return true;
 }
 
@@ -68,7 +85,7 @@ static esp_err_t publish_reading(const aqi_reading_t *reading, int *message_id)
     make_iso8601_utc(reading->timestamp, timestamp, sizeof(timestamp));
 
     uint16_t aqi = 0;
-    bool aqi_available = get_matching_aqi(reading->timestamp, &aqi);
+    bool aqi_available = get_historical_aqi(reading->timestamp, &aqi);
 
     char payload[384];
     int length;
@@ -188,9 +205,7 @@ static void upload_worker(void *arg)
 
         (void)xSemaphoreTake(s_puback_sem, 0);
 
-        /* Give app_main a moment to publish the matching live AQI snapshot. */
-        vTaskDelay(pdMS_TO_TICKS(500));
-
+        
         s_last_acked_msg_id = -1;
         int message_id = -1;
         err = publish_reading(&reading, &message_id);
