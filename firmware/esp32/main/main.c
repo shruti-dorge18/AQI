@@ -49,10 +49,10 @@ void app_main(void)
 #include "sht20.h"
 #include "pms5003.h"
 #include "aqi_storage.h"
-#include "aqi_history.h"
 #include "aqi_calculation.h"
 #include "aqi_data.h"
 #include "wifi_config.h"
+#include "aqi_mqtt.h"
 
 static const char *TAG = "AQI";
 
@@ -83,7 +83,41 @@ static bool is_time_valid(void)
 {
     time_t now = time(NULL);
 
-    return ntp_time_synced && now > 1767225600;
+    return ntp_time_synced && now > 1704067200;
+}
+
+
+/*
+ * Generate ISO 8601 timestamp in Indian Standard Time.
+ *
+ * Example:
+ * 2026-11-11T01:10:00+05:30
+ */
+static bool generate_timestamp(char *timestamp, size_t size)
+{
+    if (timestamp == NULL || size < 26) {
+        return false;
+    }
+
+    time_t now = time(NULL);
+    struct tm local_time;
+
+    if (localtime_r(&now, &local_time) == NULL) {
+        return false;
+    }
+
+    char date_time[20];
+
+    if (strftime(date_time, sizeof(date_time),
+                 "%Y-%m-%dT%H:%M:%S",
+                 &local_time) == 0) {
+        return false;
+    }
+
+    int written = snprintf(timestamp, size,
+                           "%s+05:30", date_time);
+
+    return written == 25;
 }
 
 
@@ -277,14 +311,14 @@ static void log_aqi_data(const aqi_data_t *data)
 {
     ESP_LOGI(TAG, "========== AQI DATA ==========");
 
-    ESP_LOGI(TAG, "Timestamp: %lu",
-             (unsigned long)data->timestamp);
+    ESP_LOGI(TAG, "Timestamp: %s", data->timestamp);
 
     ESP_LOGI(TAG, "Particulate available: %s",
              data->particulate_available ? "YES" : "NO");
 
     if (data->particulate_available) {
-        ESP_LOGI(TAG, "PM2.5: %.2f ug/m3 | PM10: %.2f ug/m3",
+        ESP_LOGI(TAG,
+                 "PM2.5: %.2f ug/m3 | PM10: %.2f ug/m3",
                  (double)data->pm25,
                  (double)data->pm10);
     }
@@ -293,7 +327,8 @@ static void log_aqi_data(const aqi_data_t *data)
              data->environment_available ? "YES" : "NO");
 
     if (data->environment_available) {
-        ESP_LOGI(TAG, "Temperature: %.2f C | Humidity: %.2f%%",
+        ESP_LOGI(TAG,
+                 "Temperature: %.2f C | Humidity: %.2f%%",
                  (double)data->temperature,
                  (double)data->humidity);
     }
@@ -302,14 +337,8 @@ static void log_aqi_data(const aqi_data_t *data)
              data->aqi_available ? "YES" : "NO");
 
     if (data->aqi_available) {
-        ESP_LOGI(TAG,
-                 "24h PM2.5 average: %u | PM10 average: %u | AQI: %u",
-                 (unsigned)data->pm25_average,
-                 (unsigned)data->pm10_average,
+        ESP_LOGI(TAG, "Current AQI: %u",
                  (unsigned)data->aqi);
-    } else {
-        ESP_LOGI(TAG, "Valid historical minutes: %u",
-                 (unsigned)data->valid_minutes);
     }
 
     ESP_LOGI(TAG, "==============================");
@@ -336,7 +365,15 @@ void app_main(void)
                  esp_err_to_name(err));
     }
 
-    /* Initialize sensors independently. */
+    /* Start MQTT. */
+    err = aqi_mqtt_start();
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "MQTT startup failed: %s",
+                 esp_err_to_name(err));
+    }
+
+    /* Initialize PMS5003. */
     err = pms5003_init();
 
     if (err == ESP_OK) {
@@ -347,6 +384,7 @@ void app_main(void)
                  esp_err_to_name(err));
     }
 
+    /* Initialize SHT20. */
     err = sht20_init();
 
     if (err == ESP_OK) {
@@ -411,7 +449,7 @@ void app_main(void)
         }
 
 
-        /* Populate valid sensor readings. */
+        /* Populate particulate readings. */
         if (pms_err == ESP_OK) {
 
             output.pm25 = (float)pm25;
@@ -425,6 +463,7 @@ void app_main(void)
         }
 
 
+        /* Populate environmental readings. */
         if (sht_err == ESP_OK) {
 
             output.temperature = temperature;
@@ -438,86 +477,60 @@ void app_main(void)
         }
 
 
-        /* Timestamp-dependent operations. */
-        if (is_time_valid()) {
+        /*
+         * Calculate AQI directly from the latest PM readings.
+         * No 16-hour minimum or 24-hour historical average.
+         */
+        if (output.particulate_available) {
 
-            time_t now = time(NULL);
-            output.timestamp = (uint32_t)now;
+            uint16_t current_aqi = 0;
 
-
-            /* Save particulate history when a valid reading is available. */
-            if (pms_err == ESP_OK) {
-
-                esp_err_t history_err = aqi_history_save(
-                    output.timestamp,
-                    pm25,
-                    pm10
-                );
-
-                if (history_err != ESP_OK) {
-                    ESP_LOGE(TAG, "History save failed: %s",
-                             esp_err_to_name(history_err));
-                }
-            }
-
-
-            /* Calculate AQI using available historical data. */
-            aqi_history_average_t average = {0};
-
-            esp_err_t average_err = aqi_history_get_average(
-                output.timestamp,
-                &average
+            esp_err_t aqi_err = aqi_calculate(
+                output.pm25,
+                output.pm10,
+                &current_aqi
             );
 
-            output.valid_minutes = average.valid_minutes;
+            if (aqi_err == ESP_OK) {
 
-
-            if (average_err == ESP_OK) {
-
-                output.pm25_average = average.pm25_average;
-                output.pm10_average = average.pm10_average;
-
-                uint16_t final_aqi = 0;
-
-                esp_err_t aqi_err = aqi_calculate(
-                    (float)average.pm25_average,
-                    (float)average.pm10_average,
-                    &final_aqi
-                );
-
-                if (aqi_err == ESP_OK) {
-
-                    output.aqi = final_aqi;
-                    output.aqi_available = true;
-
-                } else {
-
-                    ESP_LOGE(TAG, "AQI calculation failed: %s",
-                             esp_err_to_name(aqi_err));
-                }
-
-            } else if (average_err == ESP_ERR_INVALID_STATE) {
-
-                ESP_LOGW(TAG, "Insufficient history: %u valid minutes",
-                         (unsigned)average.valid_minutes);
+                output.aqi = current_aqi;
+                output.aqi_available = true;
 
             } else {
 
-                ESP_LOGE(TAG, "History average failed: %s",
-                         esp_err_to_name(average_err));
+                ESP_LOGE(TAG, "AQI calculation failed: %s",
+                         esp_err_to_name(aqi_err));
             }
+        }
 
 
-            /* Queue complete sensor readings. */
-            if (pms_err == ESP_OK && sht_err == ESP_OK) {
+        /* Generate timestamp and save complete readings. */
+        if (is_time_valid()) {
 
-                aqi_reading_t reading = {
-                    .timestamp = output.timestamp,
-                    .pm25 = pm25,
-                    .pm10 = pm10,
-                    .temperature = temperature,
-                    .humidity = humidity
-                };
+            if (!generate_timestamp(
+                    output.timestamp,
+                    sizeof(output.timestamp))) {
+
+                ESP_LOGE(TAG, "Timestamp generation failed");
+
+            } else if (pms_err == ESP_OK &&
+                       sht_err == ESP_OK &&
+                       output.aqi_available) {
+
+                aqi_reading_t reading = {0};
+
+                snprintf(
+                    reading.timestamp,
+                    sizeof(reading.timestamp),
+                    "%s",
+                    output.timestamp
+                );
+
+                reading.pm25 = pm25;
+                reading.pm10 = pm10;
+                reading.aqi = output.aqi;
+                reading.temperature = temperature;
+                reading.humidity = humidity;
 
                 esp_err_t save_err = aqi_storage_save(&reading);
 
