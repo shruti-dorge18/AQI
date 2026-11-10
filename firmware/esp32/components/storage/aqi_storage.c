@@ -43,11 +43,11 @@
 #define STORAGE_COMPACTION_KEY "compact_state"
 
 #define RECORD_MAGIC 0x41514931U
-#define RECORD_VERSION 1U
+#define RECORD_VERSION 2U
 
-#define RECORD_SIZE 28U
-#define RECORD_PAYLOAD_SIZE 16U
-#define RECORD_CRC_OFFSET 24U
+#define RECORD_SIZE 52U
+#define RECORD_PAYLOAD_SIZE 40U
+#define RECORD_CRC_OFFSET 48U
 
 #define COMPACTION_ACK_THRESHOLD 50U
 
@@ -91,22 +91,24 @@ static void storage_unlock(void)
    -------------------------------------------------- */
 
 /*
- * Existing ESP32 record layout:
+ * ESP32 record layout (Version 2):
  *
  * Offset  Size  Field
  * 0       4     Magic
  * 4       2     Version
  * 6       2     Payload size
- * 8       4     Timestamp
- * 12      2     PM2.5
- * 14      2     PM10
- * 16      4     Temperature
- * 20      4     Humidity
- * 24      4     CRC32
+ * 8       26    ISO 8601 timestamp
+ * 34      2     PM2.5
+ * 36      2     PM10
+ * 38      2     AQI
+ * 40      4     Temperature
+ * 44      4     Humidity
+ * 48      4     CRC32
  *
- * Total: 28 bytes.
+ * Total: 52 bytes.
  *
- * This preserves the existing ESP32 on-flash format.
+ * All records use explicit serialization
+ * to maintain a consistent on-flash format.
  */
 
 static void write_u16(uint8_t *buffer, uint16_t value)
@@ -182,6 +184,11 @@ static bool encode_record(
         return false;
     }
 
+    if (!memchr(reading->timestamp, '\0',
+                AQI_STORAGE_TIMESTAMP_LENGTH)) {
+        return false;
+    }
+
     if (!isfinite(reading->temperature) ||
         !isfinite(reading->humidity)) {
         return false;
@@ -193,9 +200,13 @@ static bool encode_record(
     write_u16(record + 4, RECORD_VERSION);
     write_u16(record + 6, RECORD_PAYLOAD_SIZE);
 
-    write_u32(record + 8, reading->timestamp);
-    write_u16(record + 12, reading->pm25);
-    write_u16(record + 14, reading->pm10);
+    /* ISO 8601 timestamp */
+    memcpy(record + 8, reading->timestamp,
+           AQI_STORAGE_TIMESTAMP_LENGTH);
+
+    write_u16(record + 34, reading->pm25);
+    write_u16(record + 36, reading->pm10);
+    write_u16(record + 38, reading->aqi);
 
     uint32_t temperature_bits;
     uint32_t humidity_bits;
@@ -203,20 +214,11 @@ static bool encode_record(
     _Static_assert(sizeof(float) == 4,
                    "AQI storage requires 32-bit float");
 
-    memcpy(
-        &temperature_bits,
-        &reading->temperature,
-        sizeof(temperature_bits)
-    );
+    memcpy(&temperature_bits, &reading->temperature, 4);
+    memcpy(&humidity_bits, &reading->humidity, 4);
 
-    memcpy(
-        &humidity_bits,
-        &reading->humidity,
-        sizeof(humidity_bits)
-    );
-
-    write_u32(record + 16, temperature_bits);
-    write_u32(record + 20, humidity_bits);
+    write_u32(record + 40, temperature_bits);
+    write_u32(record + 44, humidity_bits);
 
     uint32_t crc = calculate_crc(record, RECORD_CRC_OFFSET);
 
@@ -241,37 +243,32 @@ static bool decode_record(
         return false;
     }
 
-    uint32_t stored_crc = read_u32(
-        record + RECORD_CRC_OFFSET
-    );
+    uint32_t stored_crc = read_u32(record + RECORD_CRC_OFFSET);
 
-    uint32_t expected_crc = calculate_crc(
-        record,
-        RECORD_CRC_OFFSET
-    );
+    uint32_t expected_crc =
+        calculate_crc(record, RECORD_CRC_OFFSET);
 
     if (stored_crc != expected_crc) {
         return false;
     }
 
-    reading->timestamp = read_u32(record + 8);
-    reading->pm25 = read_u16(record + 12);
-    reading->pm10 = read_u16(record + 14);
+    memcpy(reading->timestamp, record + 8,
+           AQI_STORAGE_TIMESTAMP_LENGTH);
 
-    uint32_t temperature_bits = read_u32(record + 16);
-    uint32_t humidity_bits = read_u32(record + 20);
+    if (!memchr(reading->timestamp, '\0',
+                AQI_STORAGE_TIMESTAMP_LENGTH)) {
+        return false;
+    }
 
-    memcpy(
-        &reading->temperature,
-        &temperature_bits,
-        sizeof(temperature_bits)
-    );
+    reading->pm25 = read_u16(record + 34);
+    reading->pm10 = read_u16(record + 36);
+    reading->aqi = read_u16(record + 38);
 
-    memcpy(
-        &reading->humidity,
-        &humidity_bits,
-        sizeof(humidity_bits)
-    );
+    uint32_t temperature_bits = read_u32(record + 40);
+    uint32_t humidity_bits = read_u32(record + 44);
+
+    memcpy(&reading->temperature, &temperature_bits, 4);
+    memcpy(&reading->humidity, &humidity_bits, 4);
 
     if (!isfinite(reading->temperature) ||
         !isfinite(reading->humidity)) {
@@ -280,7 +277,6 @@ static bool decode_record(
 
     return true;
 }
-
 
 static bool record_is_valid(
     const uint8_t record[RECORD_SIZE]
@@ -977,8 +973,20 @@ static esp_err_t storage_save_locked(
     if (written != RECORD_SIZE ||
         flush_result != 0 ||
         close_result != 0) {
+        ESP_LOGE(TAG, "Failed to save reading to storage");
         return ESP_FAIL;
     }
+
+ESP_LOGI(
+    TAG,
+    "Reading saved: timestamp=%s AQI=%u PM2.5=%u PM10=%u Temp=%.2f C Humidity=%.2f%%",
+    reading->timestamp,
+    (unsigned)reading->aqi,
+    (unsigned)reading->pm25,
+    (unsigned)reading->pm10,
+    (double)reading->temperature,
+    (double)reading->humidity
+);
 
     return ESP_OK;
 }
@@ -1161,7 +1169,7 @@ esp_err_t aqi_storage_init(void)
         esp_vfs_littlefs_conf_t conf = {
             .base_path = STORAGE_PATH,
             .partition_label = STORAGE_PARTITION,
-            .format_if_mount_failed = false,
+            .format_if_mount_failed = true,
             .dont_mount = false
         };
 
