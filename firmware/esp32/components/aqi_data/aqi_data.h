@@ -4,19 +4,17 @@
 #include <stdint.h>
 #include <stdbool.h>
 
+#define AQI_TIMESTAMP_LENGTH 26
+
 typedef struct {
-    uint32_t timestamp;
+    char timestamp[AQI_TIMESTAMP_LENGTH];
 
     float pm25;
     float pm10;
     float temperature;
     float humidity;
 
-    uint16_t pm25_average;
-    uint16_t pm10_average;
-
     uint16_t aqi;
-    uint16_t valid_minutes;
 
     bool particulate_available;
     bool environment_available;
