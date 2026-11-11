@@ -50,3 +50,6 @@ firmware/esp32/tests/host/aqi_tests
 firmware/esp32/tests/host/aqi_history_tests
 firmware/esp32/tests/host/aqi_storage_tests
 firmware/esp32/tests/host/aqi_data_tests
+
+# Local firmware credentials
+firmware/esp32/.env
