@@ -51,7 +51,6 @@ void app_main(void)
 #include "aqi_storage.h"
 #include "aqi_calculation.h"
 #include "aqi_data.h"
-#include "wifi_config.h"
 #include "aqi_mqtt.h"
 
 static const char *TAG = "AQI";
