@@ -53,3 +53,5 @@ firmware/esp32/tests/host/aqi_data_tests
 
 # Local firmware credentials
 firmware/esp32/.env
+# Local MQTT credentials
+firmware/esp32/components/aqi_mqtt/mqtt_config.h
