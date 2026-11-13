@@ -18,3 +18,7 @@ idf_component_register(
         esp_wifi
         lwip
 )
+target_compile_definitions(${COMPONENT_LIB} PRIVATE
+    WIFI_SSID="${WIFI_SSID}"
+    WIFI_PASSWORD="${WIFI_PASSWORD}"
+)

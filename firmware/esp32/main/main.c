@@ -1,5 +1,6 @@
 #define AQI_LITTLEFS_PROVISIONING 0
 
+#include <string.h>
 #include "esp_log.h"
 #include "esp_err.h"
 
@@ -120,7 +121,9 @@ static bool generate_timestamp(char *timestamp, size_t size)
 }
 
 
-/* Wi-Fi event handler. */
+
+
+/* Wi-Fi event handler with temporary network scan diagnostics. */
 static void wifi_event_handler(
     void *arg,
     esp_event_base_t event_base,
@@ -128,34 +131,136 @@ static void wifi_event_handler(
     void *event_data)
 {
     (void)arg;
-    (void)event_data;
 
     if (event_base == WIFI_EVENT &&
         event_id == WIFI_EVENT_STA_START) {
 
+        ESP_LOGI(TAG, "Wi-Fi started. Scanning nearby networks...");
+
+        wifi_scan_config_t scan_config = {
+            .ssid = NULL,
+            .bssid = NULL,
+            .channel = 0,
+            .show_hidden = true,
+            .scan_type = WIFI_SCAN_TYPE_ACTIVE
+        };
+
+        esp_err_t err = esp_wifi_scan_start(&scan_config, false);
+
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Wi-Fi scan failed: %s",
+                     esp_err_to_name(err));
+            esp_wifi_connect();
+        }
+
+    } else if (event_base == WIFI_EVENT &&
+               event_id == WIFI_EVENT_SCAN_DONE) {
+
+        uint16_t ap_count = 0;
+
+        esp_err_t err = esp_wifi_scan_get_ap_num(&ap_count);
+
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "Could not get AP count");
+            esp_wifi_connect();
+            return;
+        }
+
+        ESP_LOGI(TAG, "========== WIFI SCAN ==========");
+        ESP_LOGI(TAG, "Networks detected: %u", ap_count);
+
+        uint16_t records_to_read =
+            (ap_count > 30) ? 30 : ap_count;
+
+        wifi_ap_record_t *records = NULL;
+
+        if (records_to_read > 0) {
+            records = calloc(records_to_read, sizeof(wifi_ap_record_t));
+        }
+
+        bool target_found = false;
+
+        if (records != NULL) {
+
+            err = esp_wifi_scan_get_ap_records(
+                &records_to_read,
+                records
+            );
+
+            if (err == ESP_OK) {
+
+                for (uint16_t i = 0; i < records_to_read; i++) {
+
+                    ESP_LOGI(TAG,
+                             "SSID: %s | RSSI: %d | Channel: %d | Security: %d",
+                             (char *)records[i].ssid,
+                             records[i].rssi,
+                             records[i].primary,
+                             records[i].authmode);
+
+                    if (strcmp((char *)records[i].ssid,
+                               WIFI_SSID) == 0) {
+
+                        target_found = true;
+
+                        ESP_LOGI(TAG,
+                                 "TARGET WIFI FOUND: %s",
+                                 WIFI_SSID);
+                    }
+                }
+            } else {
+                ESP_LOGE(TAG, "Could not retrieve scan records: %s",
+                         esp_err_to_name(err));
+            }
+
+            free(records);
+
+        } else if (records_to_read > 0) {
+
+            ESP_LOGE(TAG, "Memory allocation failed for Wi-Fi scan");
+        }
+
+        if (!target_found) {
+            ESP_LOGE(TAG,
+                     "TARGET WIFI NOT FOUND: %s",
+                     WIFI_SSID);
+        }
+
+        ESP_LOGI(TAG, "===============================");
+
+        ESP_LOGI(TAG, "Attempting Wi-Fi connection...");
         esp_wifi_connect();
 
     } else if (event_base == WIFI_EVENT &&
                event_id == WIFI_EVENT_STA_DISCONNECTED) {
+
+        wifi_event_sta_disconnected_t *event =
+            (wifi_event_sta_disconnected_t *)event_data;
 
         xEventGroupClearBits(
             wifi_event_group,
             WIFI_CONNECTED_BIT
         );
 
-        ESP_LOGW(TAG, "Wi-Fi disconnected; reconnecting");
+        ESP_LOGE(TAG,
+                 "Wi-Fi disconnected! Reason code: %d",
+                 event->reason);
 
         esp_wifi_connect();
 
     } else if (event_base == IP_EVENT &&
                event_id == IP_EVENT_STA_GOT_IP) {
 
+        ip_event_got_ip_t *event =
+            (ip_event_got_ip_t *)event_data;
+
         xEventGroupSetBits(
             wifi_event_group,
             WIFI_CONNECTED_BIT
         );
 
-        ESP_LOGI(TAG, "Wi-Fi connected");
+        ESP_LOGI(TAG, "Wi-Fi connected! IP: " IPSTR,
+                 IP2STR(&event->ip_info.ip));
 
         if (!ntp_started) {
 

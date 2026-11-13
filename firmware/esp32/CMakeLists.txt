@@ -1,27 +1,60 @@
 cmake_minimum_required(VERSION 3.16)
 
-# Load Wi-Fi credentials from .env
+# Load Wi-Fi credentials from a local .env file or from environment variables.
+# If neither is available, fall back to placeholders so build/test setup keeps working
+# until a real Wi-Fi credential is supplied by the developer.
 set(AQI_ENV_FILE "${CMAKE_CURRENT_LIST_DIR}/.env")
+set(WIFI_SSID "")
+set(WIFI_PASSWORD "")
 
-if(NOT EXISTS "${AQI_ENV_FILE}")
-    message(FATAL_ERROR ".env file not found: ${AQI_ENV_FILE}")
+if(EXISTS "${AQI_ENV_FILE}")
+    file(STRINGS "${AQI_ENV_FILE}" AQI_ENV_LINES)
+
+    foreach(LINE IN LISTS AQI_ENV_LINES)
+        string(STRIP "${LINE}" LINE)
+
+        if(LINE STREQUAL "" OR LINE MATCHES "^[#;]")
+            continue()
+        endif()
+
+        string(REGEX REPLACE "^[ \t]*export[ \t]+" "" LINE "${LINE}")
+
+        if(LINE MATCHES "^[A-Za-z_][A-Za-z0-9_]*=")
+            string(REGEX REPLACE "^[A-Za-z_][A-Za-z0-9_]*=" "" VALUE "${LINE}")
+            string(STRIP "${VALUE}" VALUE)
+            string(REGEX REPLACE "^\"(.*)\"$" "\\1" VALUE "${VALUE}")
+            string(REGEX REPLACE "^'(.*)'$" "\\1" VALUE "${VALUE}")
+
+            if(LINE MATCHES "^WIFI_SSID=")
+                set(WIFI_SSID "${VALUE}")
+            elseif(LINE MATCHES "^WIFI_PASSWORD=")
+                set(WIFI_PASSWORD "${VALUE}")
+            endif()
+        endif()
+    endforeach()
 endif()
 
-file(STRINGS "${AQI_ENV_FILE}" AQI_ENV_LINES)
-
-foreach(LINE IN LISTS AQI_ENV_LINES)
-    if(LINE MATCHES "^WIFI_SSID=(.*)$")
-        string(STRIP "${CMAKE_MATCH_1}" WIFI_SSID)
-    elseif(LINE MATCHES "^WIFI_PASSWORD=(.*)$")
-        string(STRIP "${CMAKE_MATCH_1}" WIFI_PASSWORD)
+if(WIFI_SSID STREQUAL "")
+    if(DEFINED ENV{WIFI_SSID} AND NOT "$ENV{WIFI_SSID}" STREQUAL "")
+        set(WIFI_SSID "$ENV{WIFI_SSID}")
+    else()
+        set(WIFI_SSID "YOUR_WIFI_NAME")
+        message(WARNING "WIFI_SSID not set. Copy firmware/esp32/.env.example to firmware/esp32/.env and set a real Wi-Fi SSID.")
     endif()
-endforeach()
+endif()
 
-if(NOT DEFINED WIFI_SSID OR NOT DEFINED WIFI_PASSWORD)
-    message(FATAL_ERROR "WIFI_SSID or WIFI_PASSWORD missing in .env")
+if(WIFI_PASSWORD STREQUAL "")
+    if(DEFINED ENV{WIFI_PASSWORD} AND NOT "$ENV{WIFI_PASSWORD}" STREQUAL "")
+        set(WIFI_PASSWORD "$ENV{WIFI_PASSWORD}")
+    else()
+        set(WIFI_PASSWORD "YOUR_WIFI_PASSWORD")
+        message(WARNING "WIFI_PASSWORD not set. Copy firmware/esp32/.env.example to firmware/esp32/.env and set a real Wi-Fi password.")
+    endif()
 endif()
 
 # Pass credentials to firmware compilation
+message(STATUS "AQI Wi-Fi SSID: ${WIFI_SSID}")
+
 add_compile_definitions(
     WIFI_SSID="${WIFI_SSID}"
     WIFI_PASSWORD="${WIFI_PASSWORD}"
