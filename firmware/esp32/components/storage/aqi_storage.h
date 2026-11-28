@@ -4,7 +4,7 @@
 #include "esp_err.h"
 #include <stdint.h>
 
-#define AQI_STORAGE_MAX_RECORDS 600
+#define AQI_STORAGE_MAX_RECORDS 2880
 #define AQI_STORAGE_TIMESTAMP_LENGTH 26
 
 typedef struct {
