@@ -17,6 +17,7 @@ idf_component_register(
         esp_netif
         esp_wifi
         lwip
+        display
 )
 target_compile_definitions(${COMPONENT_LIB} PRIVATE
     WIFI_SSID="${WIFI_SSID}"

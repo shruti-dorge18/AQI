@@ -3,6 +3,7 @@
 #include <string.h>
 #include "esp_log.h"
 #include "esp_err.h"
+#include "display.h"
 
 #if AQI_LITTLEFS_PROVISIONING
 
@@ -467,6 +468,16 @@ void app_main(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Wi-Fi initialization failed: %s",
                  esp_err_to_name(err));
+    } else {
+        ESP_LOGI(TAG, "Wi-Fi initialized successfully");
+
+    /* Start HTTP server for HD-A3L display. */
+    err = display_start();
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Display HTTP server failed: %s",
+                 esp_err_to_name(err));
+    }
     }
 
     /* Start MQTT. */
