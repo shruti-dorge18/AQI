@@ -4,6 +4,7 @@
 #include "esp_log.h"
 #include "esp_err.h"
 #include "display.h"
+#include "wifi_config.h"
 
 #if AQI_LITTLEFS_PROVISIONING
 

@@ -13,6 +13,8 @@ static httpd_handle_t server = NULL;
 
 static esp_err_t aqi_page_handler(httpd_req_t *req)
 {
+    ESP_LOGI(TAG, "HTTP request received: /aqi");
+
     aqi_data_t data = {0};
     bool available = aqi_data_get_latest(&data);
 
@@ -50,18 +52,26 @@ static esp_err_t aqi_page_handler(httpd_req_t *req)
         "<html>"
         "<head>"
         "<meta charset='UTF-8'>"
-        "<meta name='viewport' content='width=128,height=96,"
-        "initial-scale=1,maximum-scale=1,user-scalable=no'>"
+
+        "<meta name='viewport' "
+        "content='width=128,height=96,"
+        "initial-scale=1,maximum-scale=1,"
+        "user-scalable=no'>"
 
         "<style>"
-        "*{box-sizing:border-box;}"
+
+        "*{"
+        "box-sizing:border-box;"
+        "}"
+
         "html,body{"
         "width:128px;"
         "height:96px;"
         "margin:0;"
         "padding:0;"
         "overflow:hidden;"
-        "background:transparent;"
+        "background:transparent !important;"
+        "background-color:rgba(0,0,0,0) !important;"
         "}"
 
         ".reading{"
@@ -71,14 +81,17 @@ static esp_err_t aqi_page_handler(httpd_req_t *req)
         "display:flex;"
         "align-items:center;"
         "justify-content:center;"
-        "background:#ff0000;"
-        "color:#ffffff;"
-        "font-family:Arial,sans-serif;"
-        "font-size:7px;"
-        "font-weight:bold;"
+        "background:transparent !important;"
+        "background-color:rgba(0,0,0,0) !important;"
+        "color:#ff0000;"
+        "font-family:'Shruti',sans-serif;"
+        "font-size:9px;"
+        "font-weight:700;"
         "line-height:1;"
         "white-space:nowrap;"
         "overflow:hidden;"
+        "-webkit-text-size-adjust:none;"
+        "text-rendering:geometricPrecision;"
         "}"
 
         "#aqi{top:21px;height:11px;}"
@@ -101,11 +114,7 @@ static esp_err_t aqi_page_handler(httpd_req_t *req)
         "</body>"
         "</html>",
 
-        aqi,
-        pm25,
-        pm10,
-        temp,
-        humidity
+        aqi, pm25, pm10, temp, humidity
     );
 
     httpd_resp_set_type(req, "text/html");
@@ -115,9 +124,19 @@ static esp_err_t aqi_page_handler(httpd_req_t *req)
 
     httpd_resp_set_hdr(req, "Pragma", "no-cache");
 
-    return httpd_resp_send(req, html, HTTPD_RESP_USE_STRLEN);
-}
+    esp_err_t ret = httpd_resp_send(
+        req, html, HTTPD_RESP_USE_STRLEN
+    );
 
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "HTTP response failed: %s",
+                 esp_err_to_name(ret));
+    } else {
+        ESP_LOGI(TAG, "AQI page served successfully");
+    }
+
+    return ret;
+}
 
 esp_err_t display_start(void)
 {
@@ -129,6 +148,7 @@ esp_err_t display_start(void)
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
 
     config.server_port = 80;
+    config.stack_size = 8192;
 
     esp_err_t err = httpd_start(&server, &config);
 

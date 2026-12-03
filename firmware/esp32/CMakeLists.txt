@@ -55,11 +55,16 @@ endif()
 # Pass credentials to firmware compilation
 message(STATUS "AQI Wi-Fi SSID: ${WIFI_SSID}")
 
-add_compile_definitions(
-    WIFI_SSID="${WIFI_SSID}"
-    WIFI_PASSWORD="${WIFI_PASSWORD}"
+# Generate Wi-Fi configuration header
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+
+configure_file(
+    "${CMAKE_CURRENT_LIST_DIR}/wifi_config.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/wifi_config.h"
+    @ONLY
 )
 
+include_directories("${CMAKE_CURRENT_BINARY_DIR}/generated")
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
 
 project(aqi_firmware)
