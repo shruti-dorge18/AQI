@@ -13,7 +13,7 @@ static httpd_handle_t server = NULL;
 
 static esp_err_t aqi_page_handler(httpd_req_t *req)
 {
-    ESP_LOGI(TAG, "HTTP request received: /aqi");
+    ESP_LOGI(TAG, "HTTP request received: /index_035366271537184.html");
 
     aqi_data_t data = {0};
     bool available = aqi_data_get_latest(&data);
