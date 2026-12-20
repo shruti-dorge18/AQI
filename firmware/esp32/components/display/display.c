@@ -4,15 +4,21 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <unistd.h>
 
 #include "esp_log.h"
 #include "esp_http_server.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 #include "aqi_data.h"
+#include "aqi_storage.h"
 #include "display.h"
 
 static const char *TAG = "AQI_DISPLAY";
 static httpd_handle_t server = NULL;
+static SemaphoreHandle_t export_mutex = NULL;
+static const char export_path[] = "/sdcard/pending-export.csv";
 
 /*
  * This page uses the 128x96 canvas layout supplied by the user.
@@ -171,6 +177,69 @@ static esp_err_t aqi_data_handler(httpd_req_t *req)
     return httpd_resp_send(req, json, len);
 }
 
+/* Streams a CSV snapshot of the queue entries still awaiting MQTT PUBACK. */
+static esp_err_t pending_export_handler(httpd_req_t *req)
+{
+    if (xSemaphoreTake(export_mutex, portMAX_DELAY) != pdTRUE) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "Export lock unavailable");
+    }
+
+    FILE *file = fopen(export_path, "wb");
+    if (file == NULL) {
+        xSemaphoreGive(export_mutex);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "Could not create export file on SD card");
+    }
+
+    esp_err_t err = aqi_storage_export_pending_csv(file);
+    int flush_result = fflush(file);
+    int close_result = fclose(file);
+    if (flush_result != 0 || close_result != 0) {
+        err = ESP_FAIL;
+    }
+    if (err != ESP_OK) {
+        remove(export_path);
+        xSemaphoreGive(export_mutex);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "Could not prepare pending readings export");
+    }
+
+    file = fopen(export_path, "rb");
+    if (file == NULL) {
+        remove(export_path);
+        xSemaphoreGive(export_mutex);
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR,
+                                   "Could not read export file from SD card");
+    }
+
+    httpd_resp_set_type(req, "text/csv; charset=utf-8");
+    httpd_resp_set_hdr(req, "Content-Disposition",
+                       "attachment; filename=aqi_pending_readings.csv");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+
+    char buffer[1024];
+    size_t bytes_read;
+    while ((bytes_read = fread(buffer, 1, sizeof(buffer), file)) > 0) {
+        if (httpd_resp_send_chunk(req, buffer, bytes_read) != ESP_OK) {
+            fclose(file);
+            remove(export_path);
+            xSemaphoreGive(export_mutex);
+            return ESP_FAIL;
+        }
+    }
+
+    bool read_failed = ferror(file) != 0;
+    fclose(file);
+    remove(export_path);
+    xSemaphoreGive(export_mutex);
+
+    if (read_failed) {
+        return ESP_FAIL;
+    }
+    return httpd_resp_send_chunk(req, NULL, 0);
+}
+
 esp_err_t display_start(void)
 {
     if (server != NULL) {
@@ -216,8 +285,32 @@ esp_err_t display_start(void)
         return err;
     }
 
+    export_mutex = xSemaphoreCreateMutex();
+    if (export_mutex == NULL) {
+        httpd_stop(server);
+        server = NULL;
+        return ESP_ERR_NO_MEM;
+    }
+
+    httpd_uri_t export_uri = {
+        .uri = "/export.csv",
+        .method = HTTP_GET,
+        .handler = pending_export_handler,
+        .user_ctx = NULL
+    };
+    err = httpd_register_uri_handler(server, &export_uri);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Export URI registration failed: %s", esp_err_to_name(err));
+        vSemaphoreDelete(export_mutex);
+        export_mutex = NULL;
+        httpd_stop(server);
+        server = NULL;
+        return err;
+    }
+
     ESP_LOGI(TAG, "AQI HTTP server started");
     ESP_LOGI(TAG, "Display URL: http://ESP32_IP:800/aqi.html");
     ESP_LOGI(TAG, "Live data URL: http://ESP32_IP:800/data.json");
+    ESP_LOGI(TAG, "Pending readings CSV: http://ESP32_IP:800/export.csv");
     return ESP_OK;
 }

@@ -12,16 +12,34 @@
 
 #include "esp_littlefs.h"
 #include "esp_log.h"
+#include "esp_vfs_fat.h"
+#include "driver/spi_master.h"
+#include "sdmmc_cmd.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
-/* LittleFS configuration */
+/* SD card SPI pins: standard VSPI routing for the ESP32. */
+#ifndef AQI_SD_SPI_SCK_GPIO
+#define AQI_SD_SPI_SCK_GPIO 18
+#endif
+#ifndef AQI_SD_SPI_MISO_GPIO
+#define AQI_SD_SPI_MISO_GPIO 19
+#endif
+#ifndef AQI_SD_SPI_MOSI_GPIO
+#define AQI_SD_SPI_MOSI_GPIO 23
+#endif
+#ifndef AQI_SD_SPI_CS_GPIO
+#define AQI_SD_SPI_CS_GPIO 5
+#endif
+
+/* LittleFS remains available for the AQI 24-hour PM history. */
+#define LITTLEFS_PATH "/littlefs"
 
 #ifndef STORAGE_PATH
-#define STORAGE_PATH "/littlefs"
+#define STORAGE_PATH "/sdcard"
 #endif
 
 #ifndef STORAGE_FILE
@@ -58,6 +76,8 @@ static const char *TAG = "AQI_STORAGE";
 static SemaphoreHandle_t s_storage_mutex = NULL;
 static bool s_storage_initialized = false;
 static bool s_littlefs_mounted = false;
+static bool s_sd_mounted = false;
+static sdmmc_card_t *s_sd_card = NULL;
 
 
 /* --------------------------------------------------
@@ -1141,6 +1161,140 @@ static esp_err_t storage_clear_locked(void)
    PUBLIC API
    -------------------------------------------------- */
 
+static esp_err_t migrate_file_if_needed(const char *source_path,
+                                        const char *destination_path)
+{
+    struct stat st;
+    if (stat(destination_path, &st) == 0) {
+        return ESP_OK;
+    }
+    if (errno != ENOENT) {
+        return ESP_FAIL;
+    }
+
+    FILE *source = fopen(source_path, "rb");
+    if (source == NULL) {
+        return errno == ENOENT ? ESP_OK : ESP_FAIL;
+    }
+
+    char staging_path[96];
+    int path_len = snprintf(staging_path, sizeof(staging_path),
+                            "%s.migrate", destination_path);
+    if (path_len < 0 || (size_t)path_len >= sizeof(staging_path)) {
+        fclose(source);
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    FILE *destination = fopen(staging_path, "wb");
+    if (destination == NULL) {
+        fclose(source);
+        return ESP_FAIL;
+    }
+
+    uint8_t buffer[512];
+    bool failed = false;
+    size_t bytes;
+    while ((bytes = fread(buffer, 1, sizeof(buffer), source)) != 0) {
+        if (fwrite(buffer, 1, bytes, destination) != bytes) {
+            failed = true;
+            break;
+        }
+    }
+    if (ferror(source) || fflush(destination) != 0 ||
+        fsync(fileno(destination)) != 0) {
+        failed = true;
+    }
+    int source_close_result = fclose(source);
+    int destination_close_result = fclose(destination);
+    if (source_close_result != 0 || destination_close_result != 0) {
+        failed = true;
+    }
+
+    if (failed || rename(staging_path, destination_path) != 0) {
+        remove(staging_path);
+        return ESP_FAIL;
+    }
+
+    ESP_LOGI(TAG, "Migrated existing queue file to SD: %s", destination_path);
+    return ESP_OK;
+}
+
+static esp_err_t mount_storage_filesystems(void)
+{
+    if (!s_littlefs_mounted) {
+        esp_vfs_littlefs_conf_t conf = {
+            .base_path = LITTLEFS_PATH,
+            .partition_label = STORAGE_PARTITION,
+            .format_if_mount_failed = true,
+            .dont_mount = false
+        };
+        esp_err_t err = esp_vfs_littlefs_register(&conf);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "LittleFS mount failed: %s", esp_err_to_name(err));
+            return err;
+        }
+        s_littlefs_mounted = true;
+    }
+
+    if (!s_sd_mounted) {
+        sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+        spi_bus_config_t bus_config = {
+            .mosi_io_num = AQI_SD_SPI_MOSI_GPIO,
+            .miso_io_num = AQI_SD_SPI_MISO_GPIO,
+            .sclk_io_num = AQI_SD_SPI_SCK_GPIO,
+            .quadwp_io_num = -1,
+            .quadhd_io_num = -1,
+            .max_transfer_sz = 4000,
+        };
+
+        esp_err_t err = spi_bus_initialize(host.slot, &bus_config,
+                                            SDSPI_DEFAULT_DMA);
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            ESP_LOGE(TAG, "SD SPI bus initialization failed: %s",
+                     esp_err_to_name(err));
+            return err;
+        }
+
+        sdspi_device_config_t slot_config = SDSPI_DEVICE_CONFIG_DEFAULT();
+        slot_config.gpio_cs = AQI_SD_SPI_CS_GPIO;
+        slot_config.host_id = host.slot;
+
+        const esp_vfs_fat_mount_config_t mount_config = {
+            .format_if_mount_failed = false,
+            .max_files = 8,
+            .allocation_unit_size = 16 * 1024,
+        };
+
+        err = esp_vfs_fat_sdspi_mount(STORAGE_PATH, &host, &slot_config,
+                                     &mount_config, &s_sd_card);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "SD card mount failed: %s", esp_err_to_name(err));
+            return err;
+        }
+        s_sd_mounted = true;
+        sdmmc_card_print_info(stdout, s_sd_card);
+    }
+
+    uint64_t total_bytes = 0;
+    uint64_t free_bytes = 0;
+    esp_err_t err = esp_vfs_fat_info(STORAGE_PATH, &total_bytes, &free_bytes);
+    if (err != ESP_OK) {
+        return err;
+    }
+    ESP_LOGI(TAG, "SD card total=%llu free=%llu",
+             (unsigned long long)total_bytes,
+             (unsigned long long)free_bytes);
+
+    err = migrate_file_if_needed(LITTLEFS_PATH "/readings.bin", STORAGE_FILE);
+    if (err == ESP_OK) {
+        err = migrate_file_if_needed(LITTLEFS_PATH "/readings.tmp", STORAGE_TEMP);
+    }
+    if (err == ESP_OK) {
+        err = migrate_file_if_needed(LITTLEFS_PATH "/readings.bak", STORAGE_BACKUP);
+    }
+    return err;
+}
+
 esp_err_t aqi_storage_init(void)
 {
     if (s_storage_mutex == NULL) {
@@ -1165,23 +1319,9 @@ esp_err_t aqi_storage_init(void)
         goto cleanup;
     }
 
-    if (!s_littlefs_mounted) {
-        esp_vfs_littlefs_conf_t conf = {
-            .base_path = STORAGE_PATH,
-            .partition_label = STORAGE_PARTITION,
-            .format_if_mount_failed = true,
-            .dont_mount = false
-        };
-
-        err = esp_vfs_littlefs_register(&conf);
-
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "LittleFS mount failed: %s",
-                     esp_err_to_name(err));
-            goto cleanup;
-        }
-
-        s_littlefs_mounted = true;
+    err = mount_storage_filesystems();
+    if (err != ESP_OK) {
+        goto cleanup;
     }
 
     size_t total_bytes = 0;
@@ -1199,7 +1339,7 @@ esp_err_t aqi_storage_init(void)
 
     ESP_LOGI(
         TAG,
-        "LittleFS total=%u used=%u free=%u",
+        "Internal LittleFS total=%u used=%u free=%u",
         (unsigned)total_bytes,
         (unsigned)used_bytes,
         (unsigned)(total_bytes - used_bytes)
@@ -1351,5 +1491,72 @@ esp_err_t aqi_storage_clear(void)
 
     storage_unlock();
 
+    return err;
+}
+
+
+esp_err_t aqi_storage_export_pending_csv(FILE *stream)
+{
+    if (stream == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    esp_err_t err = storage_lock();
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    uint32_t total = 0;
+    uint32_t acknowledged = 0;
+    err = get_total_count(&total);
+    if (err == ESP_OK) {
+        err = get_ack_count(&acknowledged);
+    }
+    if (err == ESP_OK && acknowledged > total) {
+        err = ESP_FAIL;
+    }
+
+    if (err == ESP_OK &&
+        fprintf(stream, "timestamp,aqi,pm25,pm10,temperature_c,humidity_percent\n") < 0) {
+        err = ESP_FAIL;
+    }
+
+    uint32_t pending = total - acknowledged;
+    if (err == ESP_OK && pending > 0) {
+        FILE *queue = fopen(STORAGE_FILE, "rb");
+        if (queue == NULL) {
+            err = ESP_FAIL;
+        } else {
+            uint64_t offset = (uint64_t)acknowledged * RECORD_SIZE;
+            if (offset > INT32_MAX || fseek(queue, (long)offset, SEEK_SET) != 0) {
+                err = ESP_FAIL;
+            }
+
+            for (uint32_t index = 0; err == ESP_OK && index < pending; index++) {
+                uint8_t record[RECORD_SIZE];
+                aqi_reading_t reading = {0};
+                if (fread(record, 1, sizeof(record), queue) != sizeof(record) ||
+                    !decode_record(record, &reading)) {
+                    err = ESP_FAIL;
+                    break;
+                }
+                if (fprintf(stream, "%s,%u,%u,%u,%.2f,%.2f\n",
+                            reading.timestamp,
+                            (unsigned)reading.aqi,
+                            (unsigned)reading.pm25,
+                            (unsigned)reading.pm10,
+                            (double)reading.temperature,
+                            (double)reading.humidity) < 0) {
+                    err = ESP_FAIL;
+                }
+            }
+
+            if (fclose(queue) != 0) {
+                err = ESP_FAIL;
+            }
+        }
+    }
+
+    storage_unlock();
     return err;
 }

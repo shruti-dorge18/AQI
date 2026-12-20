@@ -157,6 +157,17 @@ static void wifi_event_handler(
         }
 
     } else if (event_base == WIFI_EVENT &&
+               event_id == WIFI_EVENT_AP_START) {
+        ESP_LOGI(TAG, "Rescue hotspot started: %s", AQI_EXPORT_AP_SSID);
+        ESP_LOGI(TAG, "Pending CSV URL: http://192.168.4.1:800/export.csv");
+
+    } else if (event_base == WIFI_EVENT &&
+               event_id == WIFI_EVENT_AP_STACONNECTED) {
+        wifi_event_ap_staconnected_t *event =
+            (wifi_event_ap_staconnected_t *)event_data;
+        ESP_LOGI(TAG, "Rescue hotspot client connected, AID=%d", event->aid);
+
+    } else if (event_base == WIFI_EVENT &&
                event_id == WIFI_EVENT_SCAN_DONE) {
 
         uint16_t ap_count = 0;
@@ -309,8 +320,9 @@ static esp_err_t wifi_init(void)
     }
 
     esp_netif_t *sta_netif = esp_netif_create_default_wifi_sta();
+    esp_netif_t *ap_netif = esp_netif_create_default_wifi_ap();
 
-    if (sta_netif == NULL) {
+    if (sta_netif == NULL || ap_netif == NULL) {
         err = ESP_FAIL;
         goto cleanup_event_group;
     }
@@ -346,6 +358,7 @@ static esp_err_t wifi_init(void)
     }
 
     wifi_config_t wifi_config = {0};
+    wifi_config_t ap_config = {0};
 
     snprintf(
         (char *)wifi_config.sta.ssid,
@@ -361,7 +374,24 @@ static esp_err_t wifi_init(void)
         WIFI_PASSWORD
     );
 
-    err = esp_wifi_set_mode(WIFI_MODE_STA);
+    snprintf(
+        (char *)ap_config.ap.ssid,
+        sizeof(ap_config.ap.ssid),
+        "%s",
+        AQI_EXPORT_AP_SSID
+    );
+    snprintf(
+        (char *)ap_config.ap.password,
+        sizeof(ap_config.ap.password),
+        "%s",
+        AQI_EXPORT_AP_PASSWORD
+    );
+    ap_config.ap.ssid_len = strlen(AQI_EXPORT_AP_SSID);
+    ap_config.ap.channel = 1;
+    ap_config.ap.max_connection = 4;
+    ap_config.ap.authmode = WIFI_AUTH_WPA2_PSK;
+
+    err = esp_wifi_set_mode(WIFI_MODE_APSTA);
 
     if (err != ESP_OK) {
         goto cleanup_all_handlers;
@@ -373,13 +403,21 @@ static esp_err_t wifi_init(void)
         goto cleanup_all_handlers;
     }
 
+    err = esp_wifi_set_config(WIFI_IF_AP, &ap_config);
+    if (err != ESP_OK) {
+        goto cleanup_all_handlers;
+    }
+
     err = esp_wifi_start();
 
     if (err != ESP_OK) {
         goto cleanup_all_handlers;
     }
 
-    ESP_LOGI(TAG, "Wi-Fi station started");
+    ESP_LOGI(TAG, "Wi-Fi station and rescue hotspot started");
+    ESP_LOGI(TAG, "Rescue hotspot: %s (password configured in .env)",
+             AQI_EXPORT_AP_SSID);
+    ESP_LOGI(TAG, "Pending CSV URL: http://192.168.4.1:800/export.csv");
 
     return ESP_OK;
 

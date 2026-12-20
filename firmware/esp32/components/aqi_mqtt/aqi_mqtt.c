@@ -31,7 +31,7 @@ static volatile int s_last_acked_msg_id = -1;
 /*
  * Publish a stored sensor reading to the MQTT broker.
  *
- * AQI is read directly from LittleFS storage.
+ * AQI is read from the persistent reading queue.
  * No historical averaging or AQI recalculation is performed.
  */
 static esp_err_t publish_reading(
