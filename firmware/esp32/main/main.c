@@ -757,7 +757,9 @@ void app_main(void)
 
                     ESP_LOGE(TAG, "Upload queue save failed: %s",
                              esp_err_to_name(save_err));
-                    storage_available = false;
+                    if (save_err != ESP_ERR_NO_MEM) {
+                        storage_available = false;
+                    }
 
                 } else {
 

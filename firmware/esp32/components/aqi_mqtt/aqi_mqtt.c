@@ -49,29 +49,56 @@ static esp_err_t publish_reading(
         payload,
         sizeof(payload),
         "{\"site_id\":\"%s\",\"device_id\":\"%s\","
-        "\"timestamp\":\"%s\",\"aqi\":%u,"
-        "\"pm25\":%u,\"pm10\":%u,"
-        "\"temperature\":%.2f,\"humidity\":%.2f}",
-
+        "\"timestamp\":\"%s\",\"pm25\":%u,\"pm10\":%u",
         MQTT_SITE_ID,
         MQTT_DEVICE_ID,
         reading->timestamp,
-        (unsigned)reading->aqi,
         (unsigned)reading->pm25,
-        (unsigned)reading->pm10,
-        (double)reading->temperature,
-        (double)reading->humidity
+        (unsigned)reading->pm10
     );
 
     if (length < 0 || (size_t)length >= sizeof(payload)) {
         return ESP_ERR_INVALID_SIZE;
     }
 
+    size_t used = (size_t)length;
+    if (reading->aqi_available) {
+        length = snprintf(payload + used, sizeof(payload) - used,
+                          ",\"aqi\":%u", (unsigned)reading->aqi);
+    } else {
+        length = snprintf(payload + used, sizeof(payload) - used,
+                          ",\"aqi\":null");
+    }
+    if (length < 0 || (size_t)length >= sizeof(payload) - used) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    used += (size_t)length;
+
+    if (reading->environment_available) {
+        length = snprintf(payload + used, sizeof(payload) - used,
+                          ",\"temperature\":%.2f,\"humidity\":%.2f",
+                          (double)reading->temperature,
+                          (double)reading->humidity);
+    } else {
+        length = snprintf(payload + used, sizeof(payload) - used,
+                          ",\"temperature\":null,\"humidity\":null");
+    }
+    if (length < 0 || (size_t)length >= sizeof(payload) - used) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    used += (size_t)length;
+
+    if (used + 2 > sizeof(payload)) {
+        return ESP_ERR_INVALID_SIZE;
+    }
+    payload[used++] = '}';
+    payload[used] = '\0';
+
     int id = esp_mqtt_client_publish(
         s_client,
         MQTT_TOPIC,
         payload,
-        length,
+        (int)used,
         MQTT_QOS,
         0
     );

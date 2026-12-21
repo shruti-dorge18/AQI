@@ -856,8 +856,6 @@ static esp_err_t repair_queue_records(void)
             ESP_LOGE(TAG, "Skipping corrupted queue record at index %u",
                      (unsigned)physical_index);
             needs_rebuild = true;
-        } else if (physical_index >= acknowledged) {
-            /* Valid pending record; copied in the repair pass if needed. */
         }
         physical_index++;
     }

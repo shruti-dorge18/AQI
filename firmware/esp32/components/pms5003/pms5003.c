@@ -16,7 +16,8 @@
 
 /* Maximum time allowed to receive one complete frame */
 #define PMS_READ_TIMEOUT_MS 2000
-#define PMS_AVERAGING_WINDOW_MS 60000
+#define PMS_AVERAGING_WINDOW_MS 55000
+#define PMS_MIN_VALID_FRAMES 20
 
 static bool pms5003_initialized = false;
 
@@ -288,7 +289,7 @@ esp_err_t pms5003_read_minute_average(
     }
 
     *valid_frames = count;
-    if (count == 0) {
+    if (count < PMS_MIN_VALID_FRAMES) {
         return ESP_ERR_TIMEOUT;
     }
 

@@ -1,8 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
 
 # Load Wi-Fi credentials from a local .env file or from environment variables.
-# If neither is available, fall back to placeholders so build/test setup keeps working
-# until a real Wi-Fi credential is supplied by the developer.
+# Wi-Fi credentials must be supplied locally or through the environment.
 set(AQI_ENV_FILE "${CMAKE_CURRENT_LIST_DIR}/.env")
 set(WIFI_SSID "")
 set(WIFI_PASSWORD "")
@@ -52,8 +51,12 @@ if(AQI_EXPORT_AP_PASSWORD STREQUAL "")
     if(DEFINED ENV{AQI_EXPORT_AP_PASSWORD} AND NOT "$ENV{AQI_EXPORT_AP_PASSWORD}" STREQUAL "")
         set(AQI_EXPORT_AP_PASSWORD "$ENV{AQI_EXPORT_AP_PASSWORD}")
     else()
-        set(AQI_EXPORT_AP_PASSWORD "AQIrescue2026")
+        message(FATAL_ERROR "Set AQI_EXPORT_AP_PASSWORD in firmware/esp32/.env or the build environment")
     endif()
+endif()
+
+if(AQI_EXPORT_AP_PASSWORD STREQUAL "CHANGE_ME_TO_PRIVATE_PASSWORD")
+    message(FATAL_ERROR "Replace the example AQI_EXPORT_AP_PASSWORD with a private password")
 endif()
 
 string(LENGTH "${AQI_EXPORT_AP_PASSWORD}" AQI_EXPORT_AP_PASSWORD_LENGTH)
