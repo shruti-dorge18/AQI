@@ -157,7 +157,7 @@ static void mqtt_event_handler(
 /*
  * Remove a queue record only after receiving MQTT QoS 1 PUBACK.
  *
- * If acknowledgement is not received, the record remains in LittleFS
+ * If acknowledgement is not received, the record remains on the SD queue
  * and will be retried.
  */
 static void upload_worker(void *arg)

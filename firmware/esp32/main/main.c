@@ -498,14 +498,15 @@ static void log_aqi_data(const aqi_data_t *data)
 void app_main(void)
 {
     esp_err_t err = aqi_storage_init();
+    bool storage_available = err == ESP_OK;
 
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "Storage initialization failed: %s",
+    if (!storage_available) {
+        ESP_LOGE(TAG,
+                 "Persistent queue unavailable (%s); continuing in live-only mode",
                  esp_err_to_name(err));
-        return;
+    } else {
+        ESP_LOGI(TAG, "Storage initialized");
     }
-
-    ESP_LOGI(TAG, "Storage initialized");
 
     err = wifi_init();
 
@@ -557,15 +558,31 @@ void app_main(void)
     ESP_LOGI(TAG, "Operation AQI firmware started");
 
     TickType_t last_wake_time = xTaskGetTickCount();
+    TickType_t last_storage_retry = last_wake_time;
     bool aqi_history_initialized = false;
 
     while (1) {
+
+        if (!storage_available &&
+            (TickType_t)(xTaskGetTickCount() - last_storage_retry) >=
+                pdMS_TO_TICKS(60000)) {
+            last_storage_retry = xTaskGetTickCount();
+            esp_err_t storage_err = aqi_storage_reinitialize();
+            if (storage_err == ESP_OK) {
+                storage_available = true;
+                ESP_LOGI(TAG, "Persistent storage recovered");
+            } else {
+                ESP_LOGW(TAG, "Storage retry failed: %s",
+                         esp_err_to_name(storage_err));
+            }
+        }
 
         float temperature = 0.0f;
         float humidity = 0.0f;
 
         uint16_t pm25 = 0;
         uint16_t pm10 = 0;
+        uint16_t valid_pm_frames = 0;
 
         esp_err_t pms_err = ESP_FAIL;
         esp_err_t sht_err = ESP_FAIL;
@@ -587,7 +604,13 @@ void app_main(void)
 
         /* Read PMS5003. */
         if (pms_initialized) {
-            pms_err = pms5003_read(&pm25, &pm10);
+            pms_err = pms5003_read_minute_average(
+                &pm25,
+                &pm10,
+                &valid_pm_frames
+            );
+            ESP_LOGI(TAG, "PMS minute average used %u valid frames",
+                     (unsigned)valid_pm_frames);
         }
 
 
@@ -698,7 +721,7 @@ void app_main(void)
         }
 
 
-        /* Generate timestamp and save complete readings. */
+        /* Queue valid PM independently of AQI and SHT20 availability. */
         if (is_time_valid()) {
 
             if (!generate_timestamp(
@@ -707,9 +730,7 @@ void app_main(void)
 
                 ESP_LOGE(TAG, "Timestamp generation failed");
 
-            } else if (pms_err == ESP_OK &&
-                       sht_err == ESP_OK &&
-                       output.aqi_available) {
+            } else if (storage_available && pms_err == ESP_OK) {
 
                 aqi_reading_t reading = {0};
 
@@ -722,9 +743,13 @@ void app_main(void)
 
                 reading.pm25 = pm25;
                 reading.pm10 = pm10;
-                reading.aqi = output.aqi;
-                reading.temperature = temperature;
-                reading.humidity = humidity;
+                reading.aqi = output.aqi_available ? output.aqi : 0;
+                reading.aqi_available = output.aqi_available;
+                reading.environment_available = sht_err == ESP_OK;
+                reading.temperature = reading.environment_available
+                                          ? temperature : 0.0f;
+                reading.humidity = reading.environment_available
+                                       ? humidity : 0.0f;
 
                 esp_err_t save_err = aqi_storage_save(&reading);
 
@@ -732,6 +757,7 @@ void app_main(void)
 
                     ESP_LOGE(TAG, "Upload queue save failed: %s",
                              esp_err_to_name(save_err));
+                    storage_available = false;
 
                 } else {
 
@@ -750,7 +776,6 @@ void app_main(void)
         aqi_data_publish(&output);
 
         log_aqi_data(&output);
-
 
         /* One sampling cycle every 60 seconds. */
         vTaskDelayUntil(

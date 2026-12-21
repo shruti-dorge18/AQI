@@ -16,6 +16,7 @@
 
 /* Maximum time allowed to receive one complete frame */
 #define PMS_READ_TIMEOUT_MS 2000
+#define PMS_AVERAGING_WINDOW_MS 60000
 
 static bool pms5003_initialized = false;
 
@@ -248,4 +249,50 @@ esp_err_t pms5003_read(uint16_t *pm25, uint16_t *pm10)
             }
         }
     }
+}
+
+
+esp_err_t pms5003_read_minute_average(
+    uint16_t *pm25,
+    uint16_t *pm10,
+    uint16_t *valid_frames)
+{
+    if (pm25 == NULL || pm10 == NULL || valid_frames == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (!pms5003_initialized) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    int64_t start_time = esp_timer_get_time();
+    uint64_t pm25_sum = 0;
+    uint64_t pm10_sum = 0;
+    uint16_t count = 0;
+
+    while ((esp_timer_get_time() - start_time) / 1000 <
+           PMS_AVERAGING_WINDOW_MS) {
+        uint16_t frame_pm25 = 0;
+        uint16_t frame_pm10 = 0;
+        esp_err_t err = pms5003_read(&frame_pm25, &frame_pm10);
+
+        if (err == ESP_OK) {
+            pm25_sum += frame_pm25;
+            pm10_sum += frame_pm10;
+            if (count < UINT16_MAX) {
+                count++;
+            }
+        } else if (err != ESP_ERR_TIMEOUT) {
+            return err;
+        }
+    }
+
+    *valid_frames = count;
+    if (count == 0) {
+        return ESP_ERR_TIMEOUT;
+    }
+
+    *pm25 = (uint16_t)((pm25_sum + count / 2U) / count);
+    *pm10 = (uint16_t)((pm10_sum + count / 2U) / count);
+    return ESP_OK;
 }

@@ -61,13 +61,15 @@
 #define STORAGE_COMPACTION_KEY "compact_state"
 
 #define RECORD_MAGIC 0x41514931U
-#define RECORD_VERSION 2U
+#define RECORD_VERSION 3U
 
 #define RECORD_SIZE 52U
 #define RECORD_PAYLOAD_SIZE 40U
 #define RECORD_CRC_OFFSET 48U
 
 #define COMPACTION_ACK_THRESHOLD 50U
+#define AQI_STORAGE_FLAG_AQI_AVAILABLE 0x0001U
+#define AQI_STORAGE_FLAG_ENVIRONMENT_AVAILABLE 0x0002U
 
 static const char *TAG = "AQI_STORAGE";
 
@@ -75,6 +77,7 @@ static const char *TAG = "AQI_STORAGE";
 
 static SemaphoreHandle_t s_storage_mutex = NULL;
 static bool s_storage_initialized = false;
+static uint32_t s_total_record_count = 0;
 static bool s_littlefs_mounted = false;
 static bool s_sd_mounted = false;
 static sdmmc_card_t *s_sd_card = NULL;
@@ -111,7 +114,7 @@ static void storage_unlock(void)
    -------------------------------------------------- */
 
 /*
- * ESP32 record layout (Version 2):
+ * ESP32 record layout (Version 3):
  *
  * Offset  Size  Field
  * 0       4     Magic
@@ -120,7 +123,7 @@ static void storage_unlock(void)
  * 8       26    ISO 8601 timestamp
  * 34      2     PM2.5
  * 36      2     PM10
- * 38      2     AQI
+ * 38      2     AQI (low 10 bits) and availability flags (high 2 bits)
  * 40      4     Temperature
  * 44      4     Humidity
  * 48      4     CRC32
@@ -209,6 +212,10 @@ static bool encode_record(
         return false;
     }
 
+    if (reading->aqi_available && reading->aqi > 500U) {
+        return false;
+    }
+
     if (!isfinite(reading->temperature) ||
         !isfinite(reading->humidity)) {
         return false;
@@ -226,7 +233,16 @@ static bool encode_record(
 
     write_u16(record + 34, reading->pm25);
     write_u16(record + 36, reading->pm10);
-    write_u16(record + 38, reading->aqi);
+    uint16_t flags = 0;
+    if (reading->aqi_available) {
+        flags |= AQI_STORAGE_FLAG_AQI_AVAILABLE;
+    }
+    if (reading->environment_available) {
+        flags |= AQI_STORAGE_FLAG_ENVIRONMENT_AVAILABLE;
+    }
+    /* AQI is at most 500, so the high bits hold availability flags. */
+    write_u16(record + 38,
+              (uint16_t)((reading->aqi & 0x03FFU) | (flags << 10)));
 
     uint32_t temperature_bits;
     uint32_t humidity_bits;
@@ -257,8 +273,9 @@ static bool decode_record(
         return false;
     }
 
+    uint16_t version = read_u16(record + 4);
     if (read_u32(record + 0) != RECORD_MAGIC ||
-        read_u16(record + 4) != RECORD_VERSION ||
+        (version != 2U && version != RECORD_VERSION) ||
         read_u16(record + 6) != RECORD_PAYLOAD_SIZE) {
         return false;
     }
@@ -282,7 +299,24 @@ static bool decode_record(
 
     reading->pm25 = read_u16(record + 34);
     reading->pm10 = read_u16(record + 36);
-    reading->aqi = read_u16(record + 38);
+    uint16_t stored_aqi = read_u16(record + 38);
+    if (version == 2U) {
+        reading->aqi = stored_aqi;
+        reading->aqi_available = true;
+        reading->environment_available = true;
+    } else {
+        if ((stored_aqi & 0xF000U) != 0) {
+            return false;
+        }
+        reading->aqi = stored_aqi & 0x03FFU;
+        reading->aqi_available =
+            (stored_aqi & (AQI_STORAGE_FLAG_AQI_AVAILABLE << 10)) != 0;
+        reading->environment_available =
+            (stored_aqi & (AQI_STORAGE_FLAG_ENVIRONMENT_AVAILABLE << 10)) != 0;
+        if (reading->aqi_available && reading->aqi > 500U) {
+            return false;
+        }
+    }
 
     uint32_t temperature_bits = read_u32(record + 40);
     uint32_t humidity_bits = read_u32(record + 44);
@@ -765,6 +799,157 @@ static esp_err_t recover_compaction(void)
 }
 
 
+/* Rebuild the pending queue at startup so a damaged record cannot block it. */
+static esp_err_t repair_queue_records(void)
+{
+    if (!file_exists(STORAGE_FILE)) {
+        return ESP_OK;
+    }
+
+    uint32_t acknowledged = 0;
+    esp_err_t err = get_ack_count(&acknowledged);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    struct stat queue_stat;
+    if (stat(STORAGE_FILE, &queue_stat) != 0 || queue_stat.st_size < 0) {
+        return ESP_FAIL;
+    }
+    uint32_t complete_records = (uint32_t)(queue_stat.st_size / RECORD_SIZE);
+    bool invalid_ack_cursor = acknowledged > complete_records;
+    if (invalid_ack_cursor) {
+        ESP_LOGW(TAG, "Acknowledgement cursor exceeds queue; retaining valid records as pending");
+        acknowledged = 0;
+    }
+
+    bool needs_rebuild = acknowledged != 0 || invalid_ack_cursor ||
+                         (queue_stat.st_size % RECORD_SIZE) != 0;
+    uint32_t physical_index = 0;
+    uint8_t record[RECORD_SIZE];
+    FILE *source = fopen(STORAGE_FILE, "rb");
+    if (source == NULL) {
+        return ESP_FAIL;
+    }
+
+    for (;;) {
+        size_t bytes = fread(record, 1, sizeof(record), source);
+        if (bytes == 0) {
+            if (ferror(source)) {
+                fclose(source);
+                return ESP_FAIL;
+            }
+            break;
+        }
+        if (bytes != sizeof(record)) {
+            if (ferror(source)) {
+                fclose(source);
+                return ESP_FAIL;
+            }
+            ESP_LOGW(TAG, "Dropping incomplete trailing queue record");
+            needs_rebuild = true;
+            break;
+        }
+
+        bool valid = record_is_valid(record);
+        if (!valid) {
+            ESP_LOGE(TAG, "Skipping corrupted queue record at index %u",
+                     (unsigned)physical_index);
+            needs_rebuild = true;
+        } else if (physical_index >= acknowledged) {
+            /* Valid pending record; copied in the repair pass if needed. */
+        }
+        physical_index++;
+    }
+
+    if (fclose(source) != 0) {
+        return ESP_FAIL;
+    }
+
+    if (!needs_rebuild) {
+        return ESP_OK;
+    }
+
+    source = fopen(STORAGE_FILE, "rb");
+    FILE *destination = fopen(STORAGE_TEMP, "wb");
+    if (source == NULL || destination == NULL) {
+        if (source != NULL) {
+            fclose(source);
+        }
+        if (destination != NULL) {
+            fclose(destination);
+        }
+        return ESP_FAIL;
+    }
+
+    physical_index = 0;
+    uint32_t retained = 0;
+    bool failed = false;
+    for (;;) {
+        size_t bytes = fread(record, 1, sizeof(record), source);
+        if (bytes == 0) {
+            if (ferror(source)) {
+                failed = true;
+            }
+            break;
+        }
+        if (bytes != sizeof(record)) {
+            if (ferror(source)) {
+                failed = true;
+            }
+            break;
+        }
+        if (record_is_valid(record) && physical_index >= acknowledged) {
+            if (fwrite(record, 1, sizeof(record), destination) != sizeof(record)) {
+                failed = true;
+                break;
+            }
+            retained++;
+        }
+        physical_index++;
+    }
+
+    if (fflush(destination) != 0 || fsync(fileno(destination)) != 0) {
+        failed = true;
+    }
+    int source_close_result = fclose(source);
+    int destination_close_result = fclose(destination);
+    if (source_close_result != 0 || destination_close_result != 0) {
+        failed = true;
+    }
+    if (failed) {
+        remove_file_if_exists(STORAGE_TEMP);
+        return ESP_FAIL;
+    }
+
+    err = set_compaction_state(1);
+    if (err != ESP_OK) {
+        remove_file_if_exists(STORAGE_TEMP);
+        return err;
+    }
+    if (rename(STORAGE_FILE, STORAGE_BACKUP) != 0) {
+        return ESP_FAIL;
+    }
+    if (rename(STORAGE_TEMP, STORAGE_FILE) != 0) {
+        return ESP_FAIL;
+    }
+    err = set_ack_count(0);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = remove_file_if_exists(STORAGE_BACKUP);
+    if (err != ESP_OK) {
+        return err;
+    }
+    err = set_compaction_state(0);
+    if (err == ESP_OK) {
+        ESP_LOGW(TAG, "Queue recovery retained %u valid pending records",
+                 (unsigned)retained);
+    }
+    return err;
+}
+
+
 /* --------------------------------------------------
    COMPACTION
    -------------------------------------------------- */
@@ -841,7 +1026,7 @@ static esp_err_t compact_queue(
         failed = true;
     }
 
-    if (fflush(destination) != 0) {
+    if (fflush(destination) != 0 || fsync(fileno(destination)) != 0) {
         failed = true;
     }
 
@@ -923,26 +1108,18 @@ static esp_err_t storage_get_count_locked(uint32_t *count)
         return ESP_ERR_INVALID_STATE;
     }
 
-    uint32_t total = 0;
     uint32_t acknowledged = 0;
-
-    esp_err_t err = get_total_count(&total);
-
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    err = get_ack_count(&acknowledged);
+    esp_err_t err = get_ack_count(&acknowledged);
 
     if (err != ESP_OK) {
         return err;
     }
 
-    if (acknowledged > total) {
+    if (acknowledged > s_total_record_count) {
         return ESP_FAIL;
     }
 
-    *count = total - acknowledged;
+    *count = s_total_record_count - acknowledged;
 
     return ESP_OK;
 }
@@ -988,14 +1165,18 @@ static esp_err_t storage_save_locked(
     size_t written = fwrite(record, 1, RECORD_SIZE, file);
 
     int flush_result = fflush(file);
+    int sync_result = flush_result == 0 ? fsync(fileno(file)) : -1;
     int close_result = fclose(file);
 
     if (written != RECORD_SIZE ||
         flush_result != 0 ||
+        sync_result != 0 ||
         close_result != 0) {
         ESP_LOGE(TAG, "Failed to save reading to storage");
         return ESP_FAIL;
     }
+
+    s_total_record_count++;
 
 ESP_LOGI(
     TAG,
@@ -1074,7 +1255,19 @@ static esp_err_t storage_get_locked(
     }
 
     if (!decode_record(record, reading)) {
-        return ESP_FAIL;
+        ESP_LOGE(TAG, "Corrupted queue record encountered during read; repairing queue");
+        esp_err_t repair_err = repair_queue_records();
+        if (repair_err != ESP_OK) {
+            return repair_err;
+        }
+        uint32_t repaired_count = 0;
+        repair_err = get_total_count(&repaired_count);
+        if (repair_err != ESP_OK) {
+            return repair_err;
+        }
+        s_total_record_count = repaired_count;
+        /* Let the upload worker retry against the repaired head next pass. */
+        return ESP_ERR_NOT_FOUND;
     }
 
     return ESP_OK;
@@ -1087,16 +1280,10 @@ static esp_err_t storage_remove_oldest_locked(void)
         return ESP_ERR_INVALID_STATE;
     }
 
-    uint32_t total = 0;
+    uint32_t total = s_total_record_count;
     uint32_t acknowledged = 0;
 
-    esp_err_t err = get_total_count(&total);
-
-    if (err != ESP_OK) {
-        return err;
-    }
-
-    err = get_ack_count(&acknowledged);
+    esp_err_t err = get_ack_count(&acknowledged);
 
     if (err != ESP_OK) {
         return err;
@@ -1122,17 +1309,27 @@ static esp_err_t storage_remove_oldest_locked(void)
         }
 
         int flush_result = fflush(file);
+        int sync_result = flush_result == 0 ? fsync(fileno(file)) : -1;
         int close_result = fclose(file);
 
-        if (flush_result != 0 || close_result != 0) {
+        if (flush_result != 0 || sync_result != 0 || close_result != 0) {
             return ESP_FAIL;
         }
 
-        return set_ack_count(0);
+        err = set_ack_count(0);
+        if (err == ESP_OK) {
+            s_total_record_count = 0;
+        }
+        return err;
     }
 
-    if (acknowledged >= COMPACTION_ACK_THRESHOLD) {
-        return compact_queue(total, acknowledged);
+    if (acknowledged >= COMPACTION_ACK_THRESHOLD &&
+        (uint64_t)acknowledged * 2U >= total) {
+        err = compact_queue(total, acknowledged);
+        if (err == ESP_OK) {
+            s_total_record_count = total - acknowledged;
+        }
+        return err;
     }
 
     return ESP_OK;
@@ -1312,6 +1509,7 @@ esp_err_t aqi_storage_init(void)
     }
 
     s_storage_initialized = false;
+    s_total_record_count = 0;
 
     err = nvs_flash_init();
 
@@ -1352,6 +1550,12 @@ esp_err_t aqi_storage_init(void)
         goto cleanup;
     }
 
+    err = repair_queue_records();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Queue integrity recovery failed");
+        goto cleanup;
+    }
+
     uint32_t total = 0;
     uint32_t acknowledged = 0;
 
@@ -1383,6 +1587,7 @@ esp_err_t aqi_storage_init(void)
         goto cleanup;
     }
 
+    s_total_record_count = total;
     s_storage_initialized = true;
 
     ESP_LOGI(
@@ -1397,6 +1602,36 @@ cleanup:
     storage_unlock();
 
     return err;
+}
+
+
+esp_err_t aqi_storage_reinitialize(void)
+{
+    esp_err_t err = storage_lock();
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    s_storage_initialized = false;
+    if (s_sd_mounted) {
+        err = esp_vfs_fat_sdcard_unmount(STORAGE_PATH, s_sd_card);
+        if (err != ESP_OK) {
+            storage_unlock();
+            return err;
+        }
+        s_sd_mounted = false;
+        s_sd_card = NULL;
+
+        sdmmc_host_t host = SDSPI_HOST_DEFAULT();
+        err = spi_bus_free(host.slot);
+        if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+            storage_unlock();
+            return err;
+        }
+    }
+
+    storage_unlock();
+    return aqi_storage_init();
 }
 
 
@@ -1506,9 +1741,13 @@ esp_err_t aqi_storage_export_pending_csv(FILE *stream)
         return err;
     }
 
-    uint32_t total = 0;
+    err = repair_queue_records();
+    if (err == ESP_OK) {
+        err = get_total_count(&s_total_record_count);
+    }
+
+    uint32_t total = s_total_record_count;
     uint32_t acknowledged = 0;
-    err = get_total_count(&total);
     if (err == ESP_OK) {
         err = get_ack_count(&acknowledged);
     }
@@ -1540,13 +1779,26 @@ esp_err_t aqi_storage_export_pending_csv(FILE *stream)
                     err = ESP_FAIL;
                     break;
                 }
-                if (fprintf(stream, "%s,%u,%u,%u,%.2f,%.2f\n",
+                char aqi_value[8] = "";
+                char temperature_value[24] = "";
+                char humidity_value[24] = "";
+                if (reading.aqi_available) {
+                    snprintf(aqi_value, sizeof(aqi_value), "%u",
+                             (unsigned)reading.aqi);
+                }
+                if (reading.environment_available) {
+                    snprintf(temperature_value, sizeof(temperature_value),
+                             "%.2f", (double)reading.temperature);
+                    snprintf(humidity_value, sizeof(humidity_value),
+                             "%.2f", (double)reading.humidity);
+                }
+                if (fprintf(stream, "%s,%s,%u,%u,%s,%s\n",
                             reading.timestamp,
-                            (unsigned)reading.aqi,
+                            aqi_value,
                             (unsigned)reading.pm25,
                             (unsigned)reading.pm10,
-                            (double)reading.temperature,
-                            (double)reading.humidity) < 0) {
+                            temperature_value,
+                            humidity_value) < 0) {
                     err = ESP_FAIL;
                 }
             }

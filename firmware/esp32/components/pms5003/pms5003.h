@@ -26,6 +26,13 @@ esp_err_t pms5003_init(void);
  */
 esp_err_t pms5003_read(uint16_t *pm25, uint16_t *pm10);
 
+/** Read continuously for one minute and average all valid PM frames. */
+esp_err_t pms5003_read_minute_average(
+    uint16_t *pm25,
+    uint16_t *pm10,
+    uint16_t *valid_frames
+);
+
 /**
  * @brief Validate and parse a complete PMS5003 data frame.
  *
