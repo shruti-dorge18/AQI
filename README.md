@@ -3,15 +3,13 @@
 
 # AQI – Air Quality Monitoring System
 
-### ESP32-Based Real-Time Environmental Monitoring & Data Communication
+### ESP32-Based Air Quality Monitoring & IoT Communication Platform
 
-**An IoT-enabled embedded system for particulate matter monitoring, environmental sensing, AQI computation, local data management, and cloud connectivity.**
-
-<br/>
+An embedded IoT solution for particulate matter monitoring, environmental sensing, PM-based AQI computation, persistent data management, and secure cloud communication.
 
 ![Platform](https://img.shields.io/badge/Platform-ESP32-E7352C?style=for-the-badge&logo=espressif&logoColor=white)
 ![Framework](https://img.shields.io/badge/Framework-ESP--IDF-00979D?style=for-the-badge)
-![Language](https://img.shields.io/badge/Language-C-00599C?style=for-the-badge&logo=c)
+![Language](https://img.shields.io/badge/Language-Embedded%20C-00599C?style=for-the-badge&logo=c)
 ![Protocol](https://img.shields.io/badge/Protocol-MQTT-660066?style=for-the-badge)
 ![Storage](https://img.shields.io/badge/Storage-SD%20Card%20%7C%20LittleFS-4A90E2?style=for-the-badge)
 
@@ -21,107 +19,105 @@
 
 ## 1. Project Overview
 
-The **Air Quality Monitoring System (AQI)** is an ESP32-based embedded monitoring solution designed to measure particulate matter concentrations and environmental conditions, calculate the Air Quality Index (AQI), store collected readings locally, and transmit monitoring data to a cloud-based MQTT broker.
+The Air Quality Monitoring System (AQI) is an ESP32-based embedded monitoring solution designed to measure atmospheric particulate matter and environmental conditions, calculate a PM-based Air Quality Index (AQI), maintain historical measurements, and transmit collected data to a cloud-based MQTT broker.
 
-The firmware integrates multiple hardware peripherals, sensor interfaces, data-processing modules, storage mechanisms, and communication protocols to provide a complete embedded monitoring workflow.
-
-The system continuously collects environmental measurements, processes the sensor data, evaluates particulate pollution levels, and makes the latest readings available through a local HTTP interface and MQTT communication.
+The firmware integrates sensor drivers, FreeRTOS-based application scheduling, data-processing modules, persistent storage, Wi-Fi connectivity, and a local HTTP interface.
 
 ### Primary Objectives
 
-- Monitor atmospheric particulate matter concentrations (PM2.5 and PM10).
+- Monitor atmospheric PM2.5 and PM10 concentrations.
 - Measure ambient temperature and relative humidity.
-- Calculate a PM-based AQI using CPCB breakpoint ranges.
+- Calculate PM-based AQI using configured CPCB breakpoint ranges.
 - Maintain a rolling 24-hour particulate matter history.
-- Preserve timestamped readings in persistent local storage.
-- Transmit pending monitoring records using secure MQTT communication.
-- Provide local HTTP access to live readings and downloadable CSV data.
-- Support continued data collection during temporary network outages.
+- Store timestamped sensor readings in persistent local storage.
+- Transmit pending records through secure MQTT communication.
+- Provide local access to live readings and downloadable CSV records.
+- Retain pending measurements during temporary network interruptions.
+- Recover from sensor and storage initialisation failures.
 
 ---
 
 ## 2. System Architecture
 
-The system is organised into independent firmware components, each responsible for a specific hardware or software function.
+The firmware follows a modular architecture in which individual components handle sensor acquisition, data processing, storage, and communication.
 
 ### High-Level Data Flow
 
 ```text
-                  ENVIRONMENTAL INPUT
-                          |
-             +------------+------------+
-             |                         |
-        PMS5003 Sensor             SHT20 Sensor
-             |                         |
-         UART 9600                  I2C 100 kHz
-             |                         |
-             +------------+------------+
-                          |
-                     ESP32 MCU
-                          |
-                   Sensor Processing
-                          |
-             +------------+------------+
-             |                         |
-         PM2.5 / PM10             Temperature /
-                                 Relative Humidity
-             |
-       24-Hour PM History
-             |
-       CPCB AQI Calculation
-             |
-        AQI Data Manager
-             |
-      +------+------------------+
-      |                         |
- Local HTTP Interface       Persistent Storage
-      |                         |
-  Live Display              SD Card Queue
-  JSON Endpoint             Pending Readings
-  CSV Export                     |
-                                 |
-                          MQTT Upload Worker
-                                 |
-                         MQTT over TLS
-                                 |
-                           EMQX Cloud
-                                 |
-                       Remote Data Consumer
+             ENVIRONMENTAL INPUT
+                     |
+          +----------+----------+
+          |                     |
+      PMS5003                 SHT20
+          |                     |
+       UART 1                 I2C
+          |                     |
+          +----------+----------+
+                     |
+                  ESP32
+                     |
+              Sensor Processing
+                     |
+          +----------+----------+
+          |                     |
+       PM2.5 / PM10         Temperature /
+                            Humidity
+          |
+    24-Hour PM History
+          |
+    CPCB AQI Calculation
+          |
+      AQI Data Manager
+          |
+     +----+------------------+
+     |                       |
+ Local HTTP Interface    Persistent Storage
+     |                       |
+ Live JSON / Display     SD Card Queue
+ CSV Export                  |
+                             |
+                      MQTT Upload Worker
+                             |
+                        MQTT over TLS
+                             |
+                         EMQX Cloud
 ```
 
 ### System Operation
 
-1. The ESP32 initialises the connected sensors and system peripherals.
-2. Sensor measurements are collected once every 60 seconds.
-3. The PMS5003 provides PM2.5 and PM10 concentrations.
-4. The SHT20 provides temperature and relative humidity.
-5. Valid particulate measurements are maintained in a rolling 24-hour history.
-6. AQI is calculated when sufficient historical data is available.
-7. Complete, timestamped readings are stored in the local upload queue.
-8. Latest readings are made available to the HTTP display interface.
-9. The MQTT worker publishes queued readings to the configured cloud broker.
-10. A successfully acknowledged MQTT record is removed from the pending queue.
+1. ESP32 initialises the connected sensors and system peripherals.
+2. PMS5003 collects particulate matter readings over a 55-second averaging window.
+3. Valid PM2.5 and PM10 frames are averaged.
+4. SHT20 provides temperature and relative humidity.
+5. Valid particulate measurements are maintained in a persistent rolling 24-hour history.
+6. AQI is calculated when sufficient historical measurements are available.
+7. Timestamped particulate readings are saved to the persistent queue when storage is available.
+8. Latest sensor measurements are published to the shared AQI data component.
+9. The HTTP server provides access to live readings.
+10. The MQTT worker publishes pending records to EMQX Cloud.
+11. A record is removed from the pending queue only after its corresponding MQTT QoS 1 acknowledgement is received.
 
 ---
 
 ## 3. Hardware Components
 
-| Component | Purpose | Communication Interface |
+| Component | Purpose | Interface |
 |---|---|---|
 | ESP32 | Main processing and communication controller | Integrated peripherals |
 | PMS5003 | PM2.5 and PM10 measurement | UART |
 | SHT20 | Temperature and humidity measurement | I2C |
-| SD Card Module | Persistent storage of pending sensor records | SPI |
-| Wi-Fi Network | Internet connectivity | 2.4 GHz Wi-Fi |
-| Optional HD-A3L Display | Displays live AQI and environmental readings | Local HTTP interface |
+| SD Card Module | Persistent pending-reading storage | SPI |
+| Wi-Fi Network | Internet connectivity | Wi-Fi |
+| Optional HD-A3L Display | Displays live monitoring data | Local HTTP interface |
 
 ### 3.1 PMS5003 Particulate Matter Sensor
 
-The PMS5003 is responsible for measuring atmospheric particulate matter concentrations.
+The PMS5003 measures atmospheric particulate matter concentrations.
 
 **Measured parameters:**
-- PM2.5 – Fine particulate matter concentration.
-- PM10 – Coarse particulate matter concentration.
+
+- PM2.5 – Fine particulate matter.
+- PM10 – Coarse particulate matter.
 
 **Communication configuration:**
 
@@ -138,25 +134,35 @@ The PMS5003 is responsible for measuring atmospheric particulate matter concentr
 
 **Firmware implementation:**
 
-The PMS5003 driver:
 - Initialises UART communication.
-- Searches for the sensor frame header.
+- Searches for the PMS5003 frame header.
 - Receives complete 32-byte data frames.
-- Verifies the expected frame length.
-- Validates the frame checksum.
-- Extracts atmospheric PM2.5 and PM10 measurements.
-- Rejects invalid frames and continues searching for valid sensor data.
-- Applies a reading timeout to prevent indefinite blocking.
+- Validates frame length and checksum.
+- Extracts atmospheric PM2.5 and PM10 values.
+- Rejects invalid frames.
+- Applies a 2-second frame read timeout.
+- Collects valid frames over a 55-second averaging window.
+- Requires at least 20 valid frames for a successful averaged reading.
+
+**Acquisition configuration:**
+
+| Parameter | Value |
+|---|---|
+| Averaging Window | 55 seconds |
+| Minimum Valid Frames | 20 |
+| Frame Read Timeout | 2 seconds |
+| Main Sampling Cycle | 60 seconds |
 
 Source: `components/pms5003/`
 
 ### 3.2 SHT20 Environmental Sensor
 
-The SHT20 sensor provides environmental measurements for monitoring ambient conditions.
+The SHT20 provides ambient environmental measurements.
 
 **Measured parameters:**
-- Temperature in degrees Celsius (°C).
-- Relative humidity in percentage (% RH).
+
+- Temperature in degrees Celsius.
+- Relative humidity in percentage.
 
 **Communication configuration:**
 
@@ -170,22 +176,21 @@ The SHT20 sensor provides environmental measurements for monitoring ambient cond
 
 **Firmware implementation:**
 
-The SHT20 driver:
-- Initialises the I2C master interface.
-- Communicates with the sensor using temperature and humidity measurement commands.
+- Initialises I2C communication.
+- Sends temperature and humidity measurement commands.
 - Waits for measurement conversion.
 - Receives raw sensor values.
-- Validates measurement data using CRC-8.
-- Converts raw measurements into engineering units.
-- Checks the resulting values against acceptable measurement ranges.
+- Validates received measurements using CRC-8.
+- Converts raw values into engineering units.
+- Checks measurement values against acceptable ranges.
 
 Source: `components/sht20/`
 
 ### 3.3 SD Card Storage
 
-The SD card is used to maintain locally collected readings that are awaiting successful MQTT acknowledgement.
+The SD card is used as the primary persistent queue for readings awaiting MQTT acknowledgement.
 
-**SPI configuration:**
+**SPI pin configuration:**
 
 | Signal | ESP32 GPIO |
 |---|---|
@@ -194,68 +199,76 @@ The SD card is used to maintain locally collected readings that are awaiting suc
 | MOSI | GPIO23 |
 | CS | GPIO5 |
 
-The storage implementation includes:
+Storage functionality includes:
+
 - Persistent binary record storage.
-- Record validation using CRC32.
+- CRC32 record validation.
 - Queue acknowledgement tracking.
-- Recovery and file validation.
+- Queue recovery and repair.
 - Safe queue compaction.
-- Pending-data CSV export.
+- CSV export of pending records.
+- Recovery from storage initialisation failures.
 
 ---
 
 ## 4. Software Architecture
 
-The firmware follows a modular component-based architecture using ESP-IDF.
+The firmware uses a modular component-based architecture built with ESP-IDF and FreeRTOS.
 
 | Component | Responsibility |
 |---|---|
 | `main` | Application entry point and system orchestration |
 | `pms5003` | Particulate matter sensor communication |
 | `sht20` | Temperature and humidity acquisition |
-| `aqi` | AQI computation and particulate history management |
+| `aqi` | AQI calculation and historical PM management |
 | `aqi_data` | Shared latest sensor data management |
 | `aqi_mqtt` | MQTT communication and upload worker |
-| `storage` | Persistent reading queue and filesystem management |
-| `display` | HTTP server, live data interface, and CSV export |
+| `storage` | Persistent queue and filesystem management |
+| `display` | HTTP server, live display and CSV export |
 | `connectivity` | Connectivity component configuration |
 
 ### Main Application
 
-The main application is implemented in:
+Location:
 
 `firmware/esp32/main/main.c`
 
-It coordinates:
-- Storage initialisation.
-- Wi-Fi station and access point configuration.
+The main application coordinates:
+
+- Storage initialisation and recovery.
+- Wi-Fi station and rescue access point configuration.
 - NTP time synchronisation.
 - HTTP server startup.
 - MQTT client startup.
 - Sensor initialisation and recovery.
 - Periodic data acquisition.
-- Historical measurement updates.
-- AQI computation.
+- Historical PM measurement updates.
+- AQI calculation.
 - Persistent reading storage.
 - Publishing the latest sensor data.
 
-The application runs on FreeRTOS and schedules its regular measurement cycle using `vTaskDelayUntil()`.
+The application uses FreeRTOS scheduling and `vTaskDelayUntil()` to maintain its 60-second acquisition cycle.
+
+### Sensor Recovery
+
+If sensor initialisation fails, the firmware retries initialisation during subsequent measurement cycles.
+
+A failure in one sensor does not automatically stop processing data from the other sensor.
 
 ---
 
 ## 5. AQI Calculation Methodology
 
-The firmware implements PM2.5 and PM10 pollutant sub-index calculations using the configured Central Pollution Control Board (CPCB) breakpoint ranges.
+The firmware implements PM2.5 and PM10 pollutant sub-index calculations using configured CPCB breakpoint ranges.
 
 ### 5.1 Calculation Inputs
 
-The system uses:
+The AQI calculation uses:
+
 - Trailing 24-hour average PM2.5.
 - Trailing 24-hour average PM10.
 
-The AQI is not calculated from a single instantaneous particulate measurement.
-
-Instead, a rolling history is maintained to calculate the corresponding particulate averages.
+AQI is not calculated directly from one instantaneous particulate measurement.
 
 ### 5.2 CPCB Breakpoint Configuration
 
@@ -281,7 +294,7 @@ Instead, a rolling history is maintained to calculate the corresponding particul
 
 ### 5.3 AQI Interpolation
 
-For each pollutant, the sub-index is calculated using linear interpolation:
+The pollutant sub-index is calculated using linear interpolation:
 
 \[
 I = \frac{I_H-I_L}{B_H-B_L}(C-B_L)+I_L
@@ -289,14 +302,14 @@ I = \frac{I_H-I_L}{B_H-B_L}(C-B_L)+I_L
 
 Where:
 
-- \(I\) = Calculated pollutant sub-index.
-- \(C\) = Measured pollutant concentration.
-- \(B_L\) = Lower concentration breakpoint.
-- \(B_H\) = Upper concentration breakpoint.
-- \(I_L\) = Lower AQI breakpoint.
-- \(I_H\) = Upper AQI breakpoint.
+- `I` = Calculated pollutant sub-index.
+- `C` = Pollutant concentration.
+- `B_L` = Lower concentration breakpoint.
+- `B_H` = Upper concentration breakpoint.
+- `I_L` = Lower AQI breakpoint.
+- `I_H` = Upper AQI breakpoint.
 
-The final AQI is selected as the higher of the two pollutant sub-indices:
+The final AQI is the maximum of the PM2.5 and PM10 sub-indices:
 
 \[
 AQI = \max(I_{PM2.5}, I_{PM10})
@@ -308,7 +321,7 @@ For concentrations exceeding the highest defined breakpoint, the firmware contin
 
 ### 5.4 Historical Data Requirement
 
-The firmware maintains:
+The firmware maintains a rolling 24-hour history.
 
 | Parameter | Configuration |
 |---|---|
@@ -318,9 +331,9 @@ The firmware maintains:
 | Minimum Historical Coverage | 16 hours |
 | Sampling Interval | 60 seconds |
 
-AQI calculation is enabled only after at least 960 valid minute samples are available in the trailing 24-hour window.
+AQI calculation becomes available only after at least 960 valid minute samples are available in the trailing 24-hour window.
 
-This prevents the system from calculating a 24-hour-based particulate AQI prematurely when insufficient measurement history is available.
+The historical PM readings are persisted in LittleFS, allowing the history to be restored after a restart.
 
 ### 5.5 AQI Categories
 
@@ -333,11 +346,12 @@ This prevents the system from calculating a 24-hour-based particulate AQI premat
 | 301–400 | Very Poor |
 | 401–500 | Severe |
 
-Source:
+**Implementation scope:** This firmware implements PM2.5/PM10-based AQI calculation. It does not currently implement the complete multi-pollutant CPCB AQI methodology.
+
+Sources:
+
 - `components/aqi/aqi_calculation.c`
 - `components/aqi/aqi_history.c`
-
-**Important:** This firmware implements a PM2.5/PM10-based AQI calculation. It does not currently implement the complete multi-pollutant CPCB AQI methodology covering all regulated pollutants.
 
 ---
 
@@ -349,96 +363,135 @@ The firmware operates on a periodic measurement cycle.
 
 | Stage | Operation |
 |---|---|
-| 1 | Check PMS5003 initialisation state |
-| 2 | Acquire PM2.5 and PM10 |
-| 3 | Check SHT20 initialisation state |
-| 4 | Acquire temperature and humidity |
-| 5 | Validate sensor responses |
-| 6 | Update rolling particulate history |
-| 7 | Calculate historical averages |
-| 8 | Evaluate AQI availability |
-| 9 | Generate an ISO 8601 timestamp |
-| 10 | Store complete readings when valid |
-| 11 | Update shared AQI data |
-| 12 | Make the latest measurements available to other components |
+| 1 | Check PMS5003 initialisation |
+| 2 | Collect valid PM sensor frames |
+| 3 | Calculate PM2.5 and PM10 averages |
+| 4 | Check SHT20 initialisation |
+| 5 | Acquire temperature and humidity |
+| 6 | Validate sensor responses |
+| 7 | Update rolling particulate history |
+| 8 | Calculate historical PM averages |
+| 9 | Evaluate AQI availability |
+| 10 | Generate an ISO 8601 timestamp |
+| 11 | Store the reading when persistent storage is available |
+| 12 | Publish the latest data to the shared data component |
+| 13 | Wait for the next sampling cycle |
 
 ### Measurement Interval
 
-The main acquisition cycle is configured for:
+**One measurement cycle every 60 seconds.**
 
-**60 seconds per measurement cycle.**
+The PMS5003 averaging window is 55 seconds within this cycle.
 
-This interval is controlled in the main application and is independent of the MQTT acknowledgement interval.
+### Independent Sensor Availability
 
-### Sensor Recovery
+The firmware tracks the availability of particulate and environmental measurements independently.
 
-The firmware includes basic sensor recovery behaviour.
+| Measurement | Required for Queueing? |
+|---|---|
+| PM2.5 | Yes |
+| PM10 | Yes |
+| AQI | No |
+| Temperature | No |
+| Humidity | No |
 
-If a sensor fails initialisation, its initialisation is retried during subsequent acquisition cycles.
-
-Individual sensor failures are also logged, allowing the application to continue processing measurements available from the other sensor.
+This allows valid particulate readings to be stored even if AQI history is insufficient or the SHT20 sensor is temporarily unavailable.
 
 ---
 
 ## 7. Persistent Data Management
 
-The firmware uses different storage mechanisms for different operational requirements.
+The firmware uses different storage mechanisms according to operational requirements.
 
 ### 7.1 Storage Architecture
 
 | Storage | Purpose |
 |---|---|
-| SD Card (FAT filesystem) | Persistent pending-reading queue |
-| Internal LittleFS | Rolling PM history |
+| SD Card (FAT filesystem) | Persistent pending sensor-reading queue |
+| Internal LittleFS | Rolling 24-hour PM history |
 | NVS | Queue acknowledgement and compaction state |
 
 ### 7.2 Persistent Sensor Records
 
-The stored sensor record includes:
+Each stored record includes:
 
 | Field | Description |
 |---|---|
 | `timestamp` | Measurement date and time |
-| `aqi` | Calculated AQI |
 | `pm25` | PM2.5 concentration |
 | `pm10` | PM10 concentration |
-| `temperature` | Ambient temperature |
-| `humidity` | Relative humidity |
+| `aqi` | Calculated AQI, when available |
+| `temperature` | Ambient temperature, when available |
+| `humidity` | Relative humidity, when available |
+| `aqi_available` | Indicates AQI availability |
+| `environment_available` | Indicates environmental measurement availability |
 
-The timestamp is generated in ISO 8601 format using Indian Standard Time (IST), with a UTC offset of `+05:30`.
+Timestamps are generated in ISO 8601 format using Indian Standard Time (IST), with a UTC offset of `+05:30`.
 
 Example:
 
 ```text
-2026-11-11T01:10:00+05:30
+2026-12-20T12:30:00+05:30
 ```
 
-### 7.3 Record Integrity
+### 7.3 Binary Record Format
 
-Stored binary records use:
-- Record identification magic.
-- Record version information.
-- Explicit field serialization.
-- CRC32 verification.
-- File validation and recovery mechanisms.
+The current persistent queue uses a versioned 52-byte binary record.
 
-The current record format uses 52 bytes per stored record.
+| Offset | Size | Field |
+|---|---:|---|
+| 0 | 4 bytes | Record magic |
+| 4 | 2 bytes | Record version |
+| 6 | 2 bytes | Payload size |
+| 8 | 26 bytes | ISO 8601 timestamp |
+| 34 | 2 bytes | PM2.5 |
+| 36 | 2 bytes | PM10 |
+| 38 | 2 bytes | AQI and availability flags |
+| 40 | 4 bytes | Temperature |
+| 44 | 4 bytes | Humidity |
+| 48 | 4 bytes | CRC32 |
 
-### 7.4 Persistent Queue Behaviour
+### 7.4 Queue Integrity and Recovery
 
-The local reading queue is designed to retain measurements until successful MQTT delivery acknowledgement.
+The storage module implements:
 
-The upload worker reads the oldest pending record first.
+- Explicit binary record serialization.
+- Record identification and version validation.
+- CRC32 integrity verification.
+- Acknowledgement cursor management.
+- Invalid-record detection.
+- Queue repair and recovery.
+- Temporary and backup files during compaction.
+- Persistent compaction state using NVS.
+- Recovery from interrupted compaction operations.
 
-Once the broker acknowledgement is received, the record is marked as acknowledged through the queue's persistent acknowledgement mechanism.
+### 7.5 Queue Behaviour
 
-This supports recovery after temporary network interruptions and device restarts.
+The pending queue preserves readings until MQTT QoS 1 acknowledgement is received.
+
+The MQTT worker processes records in FIFO order.
+
+After a matching PUBACK is received, the oldest record is removed from the active queue.
+
+If acknowledgement is not received, the record remains pending for retry.
+
+### 7.6 Storage Failure Recovery
+
+If persistent storage cannot be initialised, the firmware continues operating in live-only mode.
+
+In this mode:
+
+- Sensor acquisition continues.
+- Latest readings remain available to the live data component.
+- Persistent queue storage is unavailable.
+- The firmware retries storage initialisation every 60 seconds.
+- Normal persistent queue operation resumes if storage is successfully recovered.
 
 ---
 
 ## 8. MQTT Cloud Communication
 
-The system uses MQTT to transmit collected monitoring records to EMQX Cloud.
+The system uses MQTT to transmit sensor records to EMQX Cloud.
 
 ### 8.1 Connection Configuration
 
@@ -451,13 +504,14 @@ The system uses MQTT to transmit collected monitoring records to EMQX Cloud.
 | QoS | 1 |
 | Keep Alive | 60 seconds |
 | Reconnection Interval | 5 seconds |
-| Publish Acknowledgement Timeout | 20 seconds |
+| PUBACK Timeout | 20 seconds |
+| Retry Delay | 5 seconds |
 
 TLS certificate verification is configured through the ESP-IDF certificate bundle.
 
 ### 8.2 MQTT Topic
 
-The firmware constructs its MQTT topic using the configured site identifier.
+The firmware constructs the MQTT topic using the configured site identifier.
 
 ```text
 airquality/{SITE_ID}/sensors
@@ -469,32 +523,43 @@ Example:
 airquality/SITE001/sensors
 ```
 
-The site identifier is configurable through the MQTT configuration header.
-
 ### 8.3 MQTT Payload Structure
 
-Each published reading follows a JSON structure similar to:
+Example payload:
 
 ```json
 {
   "site_id": "SITE001",
   "device_id": "ESP32_001",
-  "timestamp": "2026-11-11T01:10:00+05:30",
-  "aqi": 85,
+  "timestamp": "2026-12-20T12:30:00+05:30",
   "pm25": 42,
   "pm10": 76,
+  "aqi": 85,
   "temperature": 29.50,
   "humidity": 64.20
 }
 ```
 
-The values above are illustrative examples, not live measurements.
+The values above are illustrative.
 
-### 8.4 MQTT Delivery and Acknowledgement
+When AQI is unavailable, the payload contains:
+
+```json
+"aqi": null
+```
+
+When environmental measurements are unavailable:
+
+```json
+"temperature": null,
+"humidity": null
+```
+
+The JSON keys remain present, with `null` indicating unavailable measurements.
+
+### 8.4 MQTT Delivery Workflow
 
 The MQTT upload worker implements QoS 1 delivery acknowledgement.
-
-The workflow is:
 
 1. Verify that the MQTT broker connection is available.
 2. Check the persistent queue for pending records.
@@ -503,11 +568,12 @@ The workflow is:
 5. Publish the record using MQTT QoS 1.
 6. Wait for the corresponding PUBACK.
 7. Remove the acknowledged record from the pending queue.
-8. Retain the record when acknowledgement is not received and retry transmission.
+8. Retain the record if acknowledgement is not received.
+9. Retry transmission after the configured delay.
 
-The implementation also handles MQTT reconnection events.
+The implementation also handles broker disconnection and reconnection events.
 
-**Delivery consideration:** MQTT QoS 1 provides at-least-once delivery. Duplicate delivery is possible, so downstream systems should use device identity and timestamp-based deduplication when necessary.
+**Delivery consideration:** MQTT QoS 1 provides at-least-once delivery. Duplicate messages are possible, so downstream systems should use device identity and timestamp-based deduplication when necessary.
 
 Source: `components/aqi_mqtt/`
 
@@ -515,18 +581,19 @@ Source: `components/aqi_mqtt/`
 
 ## 9. Wi-Fi Connectivity and Time Synchronisation
 
-The ESP32 supports both Wi-Fi station mode and a local rescue access point.
+The ESP32 supports Wi-Fi station mode and a local rescue access point.
 
 ### 9.1 Wi-Fi Station Mode
 
-The device connects to the configured Wi-Fi network to provide internet connectivity.
+The device connects to the configured Wi-Fi network for internet connectivity.
 
 The firmware includes:
+
 - Wi-Fi initialisation.
 - Network scanning.
-- Target SSID detection in scan results.
+- Target SSID detection.
 - Connection event handling.
-- Automatic reconnection after disconnection.
+- Automatic reconnection.
 - IP address logging.
 
 ### 9.2 Rescue Access Point
@@ -539,13 +606,15 @@ Default example SSID:
 AQI-Rescue
 ```
 
-The hotspot allows a local client to connect to the device independently of the normal router network.
+The access point allows a local client to connect independently of the normal router network.
 
-Example local address:
+Example default local gateway address:
 
 ```text
 192.168.4.1
 ```
+
+The actual hotspot credentials are configured locally.
 
 ### 9.3 Network Time Synchronisation
 
@@ -555,7 +624,7 @@ The firmware uses SNTP to synchronise the device clock with:
 pool.ntp.org
 ```
 
-The system configures Indian Standard Time (IST) and uses the synchronised clock to generate timestamps.
+The system configures Indian Standard Time and generates ISO 8601 timestamps.
 
 Timestamped persistent storage is skipped until valid network time is available.
 
@@ -563,25 +632,24 @@ Timestamped persistent storage is skipped until valid network time is available.
 
 ## 10. Local HTTP Interface and Display
 
-The firmware includes an HTTP server running on port 800.
+The firmware includes an HTTP server running on port `800`.
 
-It provides local access to the live readings, display page, and pending-record export.
+It provides local access to live readings, the AQI display page, and pending-record CSV export.
 
 ### HTTP Endpoints
 
 | Endpoint | Method | Function |
 |---|---|---|
 | `/aqi.html` | GET | Serves the local AQI display |
-| `/data.json` | GET | Returns the latest live sensor readings |
+| `/data.json` | GET | Returns latest live sensor readings |
 | `/export.csv` | GET | Downloads pending readings as CSV |
 
 ### 10.1 AQI Display
 
 The firmware includes a lightweight HTML Canvas display designed for a 128 × 96 pixel display layout.
 
-The page periodically retrieves live measurements from `/data.json` and updates the display.
-
 The interface includes:
+
 - AQI value and category.
 - PM2.5 concentration.
 - PM10 concentration.
@@ -590,7 +658,9 @@ The interface includes:
 - Colour-based measurement indicators.
 - Configurable display title.
 
-The display title can be customised directly in `components/display/display.c`.
+The display title can be customised in:
+
+`components/display/display.c`
 
 ### 10.2 Live JSON Response
 
@@ -606,22 +676,27 @@ Example response:
 }
 ```
 
-The above response is illustrative.
+The values are illustrative.
+
+Unavailable measurements are represented as `--` in the live display response.
 
 ### 10.3 CSV Export
 
-The CSV export endpoint provides access to records that are still awaiting MQTT acknowledgement.
+The CSV endpoint exports records that are still awaiting MQTT acknowledgement.
 
 Example:
 
 ```csv
 timestamp,aqi,pm25,pm10,temperature_c,humidity_percent
-2026-11-11T01:10:00+05:30,85,42,76,29.50,64.20
+2026-12-20T12:30:00+05:30,85,42,76,29.50,64.20
 ```
 
-The CSV file is generated as a snapshot of the pending queue and delivered as a downloadable attachment.
+The export operation:
 
-The export operation does not acknowledge or delete the pending sensor records.
+- Generates a consistent snapshot of pending queue records.
+- Streams the CSV file through the HTTP response.
+- Does not acknowledge or delete queue entries.
+- Uses the filename `aqi_pending_readings.csv`.
 
 ---
 
@@ -629,6 +704,14 @@ The export operation does not acknowledge or delete the pending sensor records.
 
 ```text
 AQI/
+│
+├── .github/
+│   └── workflows/
+│       └── update-readme.yml
+│
+├── automation/
+│   ├── requirements.txt
+│   └── update_readme.py
 │
 ├── firmware/
 │   └── esp32/
@@ -683,6 +766,7 @@ AQI/
 │       ├── partitions.csv
 │       └── wifi_config.h.in
 │
+├── .gitignore
 └── README.md
 ```
 
@@ -690,26 +774,25 @@ AQI/
 
 ## 12. Development Environment
 
-The firmware is developed using the Espressif IoT Development Framework (ESP-IDF).
+The firmware is developed using the Espressif IoT Development Framework.
 
 ### Required Software
 
 | Software | Requirement |
 |---|---|
-| ESP-IDF | Version 6.2.0 (repository lockfile) |
+| ESP-IDF | Version specified by project environment |
 | CMake | ESP-IDF supported version |
 | Ninja | Build system |
 | Python | ESP-IDF supported Python environment |
 | Git | Source code management |
-| ESP-IDF Tools | Build, flash, monitor and debugging utilities |
+| ESP-IDF Tools | Build, flash and monitor utilities |
 
 ### ESP-IDF Dependencies
 
-The project includes the following component dependencies:
+The project includes:
 
 | Dependency | Version |
 |---|---|
-| ESP-IDF | 6.2.0 |
 | ESP-MQTT | 1.1.0 |
 | LittleFS | 1.23.1 |
 
@@ -735,7 +818,7 @@ Create a local environment configuration file:
 cp .env.example .env
 ```
 
-Update the values:
+Update the configuration:
 
 ```env
 WIFI_SSID=YOUR_WIFI_NAME
@@ -745,18 +828,18 @@ AQI_EXPORT_AP_SSID=AQI-Rescue
 AQI_EXPORT_AP_PASSWORD=YOUR_PRIVATE_PASSWORD
 ```
 
-Replace all example credentials with actual deployment values.
+The rescue access point password must contain at least eight characters.
 
 ### Step 3 – Configure MQTT
 
-Create a local MQTT configuration header:
+Create the local MQTT configuration header:
 
 ```bash
 cp components/aqi_mqtt/mqtt_config.h.example \
    components/aqi_mqtt/mqtt_config.h
 ```
 
-Configure the broker credentials:
+Configure the MQTT credentials:
 
 ```c
 #define MQTT_BROKER_URI "mqtts://YOUR_EMQX_BROKER:8883"
@@ -767,15 +850,15 @@ Configure the broker credentials:
 #define MQTT_DEVICE_ID  "YOUR_DEVICE_ID"
 ```
 
-Use the actual broker endpoint and device credentials supplied for the deployment.
+Use the actual broker endpoint and device credentials supplied for deployment.
 
-Do not commit private credentials to the public repository.
+**Security:** Never commit `.env` or `mqtt_config.h` containing private credentials.
 
 ### Step 4 – Configure ESP-IDF
 
 Activate the ESP-IDF environment.
 
-For a standard Linux ESP-IDF installation:
+For a standard Linux installation:
 
 ```bash
 . $HOME/esp/esp-idf/export.sh
@@ -795,7 +878,7 @@ idf.py build
 
 ### Step 7 – Flash the Firmware
 
-Connect the ESP32 board through USB and identify its serial port.
+Connect the ESP32 through USB and identify the serial port.
 
 Example:
 
@@ -811,7 +894,7 @@ The actual port depends on the connected development board and USB-to-UART inter
 idf.py -p /dev/ttyUSB0 monitor
 ```
 
-To build, flash and monitor in one operation:
+To build, flash and monitor together:
 
 ```bash
 idf.py -p /dev/ttyUSB0 flash monitor
@@ -825,22 +908,22 @@ The firmware uses a custom partition table.
 
 | Partition | Type | Size | Purpose |
 |---|---|---|---|
-| NVS | Data | 24 KB | Persistent system configuration and queue state |
+| NVS | Data | 24 KB | Persistent system and queue state |
 | PHY Init | Data | 4 KB | Wi-Fi PHY configuration |
-| OTA Data | Data | 8 KB | OTA boot selection metadata |
+| OTA Data | Data | 8 KB | OTA boot-selection metadata |
 | OTA 0 | Application | 1536 KB | Application image |
 | OTA 1 | Application | 1536 KB | Secondary application image |
 | Storage | LittleFS | 896 KB | Internal persistent historical data |
 
-**Storage note:** The internal LittleFS partition is used for the rolling particulate history and selected recovery functions. The primary pending sensor-record queue is stored on the SD card.
+**Storage note:** LittleFS maintains historical PM data. The primary pending sensor-record queue is stored on the SD card.
 
-Although two OTA application partitions are configured, an end-to-end OTA update workflow is not demonstrated by the inspected application code.
+The partition table contains two OTA application slots, but a complete OTA update workflow is not established by the inspected application code.
 
 ---
 
 ## 15. Operational Monitoring and Troubleshooting
 
-The firmware generates diagnostic messages through ESP-IDF logging.
+The firmware generates diagnostic messages using ESP-IDF logging.
 
 These logs can be monitored using the serial monitor.
 
@@ -849,111 +932,128 @@ These logs can be monitored using the serial monitor.
 | Component | Example Event |
 |---|---|
 | AQI | Firmware startup |
-| PMS5003 | Sensor initialisation and read failures |
+| PMS5003 | Sensor initialisation and frame failures |
 | SHT20 | Sensor initialisation and read failures |
-| Wi-Fi | Connection and disconnection events |
+| Wi-Fi | Connection and disconnection |
 | SNTP | Time synchronisation status |
 | AQI History | Historical-data initialisation |
 | Storage | Storage initialisation and queue status |
 | MQTT | Broker connection and disconnection |
-| MQTT | Publish and acknowledgement events |
-| Display | HTTP server and endpoint startup |
+| MQTT | Publish and PUBACK events |
+| Display | HTTP server startup |
 
 ### Common Troubleshooting Checks
 
 **Sensor readings unavailable**
+
 - Check sensor power supply and common ground.
 - Verify UART and I2C wiring.
 - Verify PMS5003 UART configuration.
 - Verify SHT20 address and I2C communication.
 - Inspect serial logs for sensor communication errors.
 
-**AQI not available**
+**AQI unavailable**
+
 - Check whether the system clock has synchronised.
 - Verify historical PM measurement availability.
-- Confirm that at least 960 valid minute samples exist in the rolling window.
+- Confirm that at least 960 valid minute samples exist.
 - Inspect AQI history and calculation logs.
 
 **MQTT messages not reaching the broker**
+
 - Verify Wi-Fi connectivity.
 - Check the MQTT broker URI and port.
 - Validate device username and password.
 - Verify TLS certificate validation.
-- Confirm that the correct topic is being used.
+- Confirm the configured MQTT topic.
 - Inspect MQTT connection and PUBACK logs.
 
 **CSV export unavailable**
+
 - Verify SD card detection and mounting.
 - Check filesystem accessibility.
 - Verify that the HTTP server has started.
-- Access the export endpoint through the ESP32's IP address.
+- Access the export endpoint using the ESP32 IP address.
+
+**Storage unavailable**
+
+- Check SD card power and SPI wiring.
+- Verify card compatibility and filesystem.
+- Inspect storage mounting and recovery logs.
+- Allow the firmware to retry storage initialisation.
 
 ---
 
 ## 16. Security and Reliability Considerations
 
-The firmware incorporates several mechanisms designed to support dependable embedded operation.
-
 ### Communication Security
+
 - MQTT communication over TLS.
 - Certificate bundle-based broker verification.
 - Separate device credentials.
-- Configurable Wi-Fi credentials.
+- Locally configured Wi-Fi credentials.
+- Private configuration files excluded from Git.
 
 ### Data Integrity
+
 - PMS5003 frame checksum validation.
 - SHT20 CRC-8 validation.
-- CRC32 validation for persistent storage records.
+- CRC32 verification for persistent records.
 - Explicit binary record serialization.
-- File validation and queue recovery.
+- File validation and queue repair.
 
 ### Communication Reliability
+
 - MQTT QoS 1 publishing.
 - PUBACK-based queue acknowledgement.
-- Reconnection handling.
-- Pending-record retention when acknowledgements are not received.
+- Automatic MQTT reconnection.
+- Pending-record retention when acknowledgement is not received.
 - Persistent queue state across device restarts.
 
 ### Storage Reliability
+
 - SD card-based persistent queue.
 - LittleFS-based historical data.
-- NVS-based acknowledgement state.
-- Recovery and compaction procedures.
-- Storage access protection using FreeRTOS mutexes.
+- NVS-based acknowledgement and compaction state.
+- Queue recovery and compaction procedures.
+- FreeRTOS mutex-based storage access protection.
+- Storage reinitialisation after failures.
 
 ---
 
 ## 17. Current Implementation Scope
 
-The following table describes functionality visible in the repository's firmware implementation.
+The following table describes functionality visible in the firmware implementation.
 
-| Feature | Implementation |
+| Feature | Status |
 |---|---|
 | ESP32-based firmware | Implemented |
 | PMS5003 sensor integration | Implemented |
+| PMS5003 multi-frame averaging | Implemented |
 | SHT20 sensor integration | Implemented |
 | PM2.5 and PM10 extraction | Implemented |
 | CPCB PM-based AQI calculation | Implemented |
 | Rolling 24-hour PM history | Implemented |
+| Persistent historical storage | Implemented |
 | NTP time synchronisation | Implemented |
 | IST timestamp generation | Implemented |
 | SD card persistent queue | Implemented |
-| LittleFS historical storage | Implemented |
+| Queue integrity and recovery | Implemented |
 | MQTT over TLS | Implemented |
 | MQTT QoS 1 acknowledgement | Implemented |
 | Pending-record retry behaviour | Implemented |
+| Live-only storage fallback | Implemented |
+| Automatic storage recovery attempts | Implemented |
 | Local HTTP server | Implemented |
 | Live JSON endpoint | Implemented |
 | Local AQI HTML display | Implemented |
 | Pending-record CSV export | Implemented |
-| Direct government/CIDCO API submission | Not established in this firmware repository |
-| End-to-end OTA update workflow | Not established in inspected application code |
+| Direct government/CIDCO API submission | Not established |
+| End-to-end OTA update workflow | Not established |
 
 ---
 
 ## 18. Future Scope
-
-The architecture can be extended to support additional monitoring and deployment capabilities.
 
 Potential enhancements include:
 
@@ -962,14 +1062,14 @@ Potential enhancements include:
 - Advanced sensor fault detection and diagnostics.
 - Remote device health monitoring.
 - Configurable sampling intervals.
-- Secure device provisioning and credential management.
+- Secure device provisioning.
 - OTA firmware update management.
 - Remote configuration and diagnostics.
 - Integration with government environmental data ingestion APIs.
 - Extended historical reporting and analytics.
 - Centralised fleet management for multiple monitoring devices.
 
-These items represent potential extensions and should not be interpreted as existing deployed features.
+These items represent potential extensions and are not claimed as existing deployed features.
 
 ---
 
@@ -992,18 +1092,21 @@ These items represent potential extensions and should not be interpreted as exis
 | MQTT Broker | EMQX Cloud |
 | Message Delivery | QoS 1 |
 | Local Interface | HTTP Server |
-| Data Format | JSON and CSV |
+| Data Formats | JSON and CSV |
 | Sampling Interval | 60 seconds |
+| PMS Averaging Window | 55 seconds |
+| Minimum Valid PMS Frames | 20 |
 | AQI Methodology | CPCB PM2.5 / PM10 sub-indices |
 
 ---
 
 ## 20. Repository
 
-**Source Code:**  
+**Source Code:**
+
 https://github.com/shruti-dorge18/AQI
 
-The repository contains the ESP32 firmware, modular sensor drivers, AQI processing logic, communication modules, and supporting storage and display components.
+The repository contains the ESP32 firmware, modular sensor drivers, AQI processing logic, MQTT communication, persistent storage, local display interface, and README automation.
 
 ---
 
