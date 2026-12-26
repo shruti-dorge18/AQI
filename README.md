@@ -531,6 +531,9 @@ Example payload:
 {
   "site_id": "SITE001",
   "device_id": "ESP32_001",
+  "SITE": "Main Campus",
+  "LONGITUDE": 77.59460000,
+  "LATITUDE": 12.97160000,
   "timestamp": "2026-12-20T12:30:00+05:30",
   "pm25": 42,
   "pm10": 76,
@@ -848,7 +851,14 @@ Configure the MQTT credentials:
 #define MQTT_CLIENT_ID  "YOUR_DEVICE_CLIENT_ID"
 #define MQTT_SITE_ID    "YOUR_SITE_ID"
 #define MQTT_DEVICE_ID  "YOUR_DEVICE_ID"
+#define MQTT_SITE_NAME  "YOUR_SITE_NAME"
+#define MQTT_LONGITUDE  77.5946
+#define MQTT_LATITUDE   12.9716
 ```
+
+Set longitude and latitude to the monitoring site's coordinates. These values
+are included in every MQTT sensor record as numeric `LONGITUDE` and `LATITUDE`
+JSON fields. The configured site name is sent in the `SITE` field.
 
 Use the actual broker endpoint and device credentials supplied for deployment.
 

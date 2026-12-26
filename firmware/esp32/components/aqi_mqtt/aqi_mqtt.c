@@ -42,16 +42,20 @@ static esp_err_t publish_reading(
         return ESP_ERR_INVALID_ARG;
     }
 
-    char payload[384];
+    char payload[512];
     int length;
 
     length = snprintf(
         payload,
         sizeof(payload),
         "{\"site_id\":\"%s\",\"device_id\":\"%s\","
+        "\"SITE\":\"%s\",\"LONGITUDE\":%.8f,\"LATITUDE\":%.8f,"
         "\"timestamp\":\"%s\",\"pm25\":%u,\"pm10\":%u",
         MQTT_SITE_ID,
         MQTT_DEVICE_ID,
+        MQTT_SITE_NAME,
+        (double)MQTT_LONGITUDE,
+        (double)MQTT_LATITUDE,
         reading->timestamp,
         (unsigned)reading->pm25,
         (unsigned)reading->pm10
